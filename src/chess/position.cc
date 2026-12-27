@@ -67,7 +67,10 @@ void Position::SetAccrual(int accrual) {
 
 Position Position::FromFen(std::string_view fen) {
   Position pos;
-  pos.us_board_.SetFromFen(std::string(fen), &pos.rule50_ply_, &pos.ply_count_);
+  int fullmove_number;
+  pos.us_board_.SetFromFen(std::string(fen), &pos.rule50_ply_,
+                           &fullmove_number);
+  pos.ply_count_ = 2 * (fullmove_number - 1) + pos.IsBlackToMove();
   pos.ResetAccrual();
   return pos;
 }
