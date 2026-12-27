@@ -154,8 +154,9 @@ class IterationMemoryAllocator {
   friend class IterationMemoryAllocator;
 };
 
-// The tuple elements are (node, repetitons, moves left).
-typedef std::vector<std::tuple<Node*, int, int>> BackupPath;
+// Node, repetitions, moves left and value of the draw by repetition for the
+// node, see GetRepetitions().
+typedef std::vector<std::tuple<Node*, int, int, float>> BackupPath;
 
 struct SearchWorkerCachedState;
 struct SearchCachedState;
@@ -388,6 +389,8 @@ class Search {
   bool root_is_in_dtz_ = false;
   // tb_hits_ must be initialized before root_move_filter_.
   std::atomic<int> tb_hits_{0};
+  // Hits in the reset mobility tablebases.
+  std::atomic<int> rmob_tb_hits_{0};
   const MoveList root_move_filter_;
 
   mutable SharedMutex nodes_mutex_;

@@ -37,6 +37,7 @@
 
 #include "neural/encoder.h"
 #include "neural/network.h"
+#include "rmob/rmob.h"
 #include "utils/exception.h"
 #include "utils/hashcat.h"
 
@@ -297,13 +298,14 @@ void Node::SortEdges() {
             [](const Edge& a, const Edge& b) { return a.p_ > b.p_; });
 }
 
-void Node::MakeTerminal(GameResult result, float plies_left, Terminal type) {
+void Node::MakeTerminal(GameResult result, float plies_left, Terminal type,
+                        float draw_wl) {
   if (type != Terminal::TwoFold) SetBounds(result, result);
   terminal_type_ = type;
   m_ = plies_left;
   if (result == GameResult::DRAW) {
-    wl_ = 0.0f;
-    d_ = 1.0f;
+    wl_ = draw_wl;
+    d_ = 1.0f - std::abs(draw_wl);
   } else if (result == GameResult::WHITE_WON) {
     wl_ = 1.0f;
     d_ = 0.0f;
@@ -318,6 +320,8 @@ void Node::MakeTerminal(GameResult result, float plies_left, Terminal type) {
 
 void Node::MakeNotTerminal() {
   terminal_type_ = Terminal::NonTerminal;
+  // They came from the terminal status.
+  SetBounds(GameResult::BLACK_WON, GameResult::WHITE_WON);
   n_ = 0;
 
   // If we have edges, we've been extended (1 visit), so include children too.
@@ -343,6 +347,12 @@ void Node::MakeNotTerminal() {
 void Node::SetBounds(GameResult lower, GameResult upper) {
   lower_bound_ = lower;
   upper_bound_ = upper;
+}
+
+void Node::ClampToBounds() {
+  if (!rmob::IsActive()) return;
+  rmob::ClampToBounds(lower_bound_, upper_bound_, &wl_);
+  d_ = std::clamp<double>(d_, 0.0, 1.0 - std::abs(wl_));
 }
 
 bool Node::TryStartScoreUpdate() {

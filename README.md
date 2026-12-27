@@ -5,6 +5,69 @@
 
 Lc0 is a UCI-compliant chess engine designed to play chess via neural network, specifically those of the [LeelaChessZero project](https://lczero.org).
 
+## Reset mobility
+
+This fork can play for [reset mobility](https://wiki.chessdom.org/R-Mobility):
+if there is no mate, leave the opponent with as few legal moves as possible. It
+needs the tablebases made by [rmobTB](https://github.com/windfishballad/rmobTB).
+Without them it plays normal chess. All the search algorithms support it.
+
+| UCI option | Default | Description |
+| --- | --- | --- |
+| `RmobPath` | | Folders of the `.rmob`, `.dto` and `.xtra` files, separated by `:` |
+| `RmobProbeLimit` | 6 | Largest number of pieces to probe, 0 to turn reset mobility off |
+
+- A result of G has a Q of 2^(-2G): 1 for a mate, 0.5 for a stalemate, 0.25 for
+  G1, and so on. The rest is the draw probability.
+- If the tables have the position to play, the best move is given at once, by
+  score and then by distance. Hits are reported in `rmobtbhits`.
+- In the search, a hit in these tables is terminal, with the value of its score.
+- A hit in the Syzygy tables is terminal only for a win or a loss. A draw is
+  searched further, with its value limited to a stalemate for both sides. A
+  cursed win is only limited for the losing side, as the winning side may still
+  win: there is no 50-move rule with as few pieces as in the reset mobility
+  tables.
+- Repetitions and the 50-move rule are worth the accrual: the best reset
+  mobility since the last capture or pawn move. The search tracks it up to G5.5,
+  and `dag-preview` only shares positions with the same accrual.
+- With a komi, `go nodes 10000 komi 3.75`, White has to get a better reset
+  mobility than G3.75, otherwise Black wins. With exactly the komi it is a draw.
+  If it is negative, Black has to get better. It is a multiple of 0.25 below 64.
+- Self-play and the training tools still use the normal rules.
+- liblzma is needed to build, and Windows is not supported.
+
+### With BT6
+
+This branch has the `lc0ex-cuda` backend, which BT6 needs. The network knows
+normal chess only: reset mobility comes from the search and the tables. To build
+only this backend, with the headers of CUDA 12.8 or later:
+
+```shell
+meson setup build/release --buildtype=release -Dplain_cuda=false -Dcudnn=false \
+  -Dopencl=false -Dblas=false -Donnx=false -Dcudnn_include=/path/to/cuda/include \
+  -Ddefault_search=dag-preview
+ninja -C build/release lc0
+```
+
+Options for one RTX 50 card, for instance in a `lc0.config` file next to `lc0`:
+
+```
+weights=bt6_6000000_swa_blend_int8_carrier.pb.gz
+backend=lc0ex-cuda
+backend-opts=lc0ex=bt6_int8_sm120_cuda13.1.lc0ex,concurrency=2,graph=dag
+threads=3
+minibatch-size=128
+no-use-uncertainty-weighting
+cpuct=2.15
+cpuct-base=45569
+cpuct-factor=3.973
+policy-softmax-temp=1.4715
+fpu-value=0.7293
+hash=2000
+rmob-paths=/path/to/rmob
+syzygy-paths=/path/to/syzygy
+```
+
 ## Downloading source
 
 Lc0 can be acquired either via a git clone or an archive download from GitHub.

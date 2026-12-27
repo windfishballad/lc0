@@ -1634,7 +1634,8 @@ int SyzygyTablebase::probe_dtz(const Position& pos, ProbeState* result) {
 //
 // A return value false indicates that not all probes were successful.
 bool SyzygyTablebase::root_probe(const Position& pos, bool has_repeated,
-                                 bool win_only, std::vector<Move>* safe_moves) {
+                                 bool win_only, std::vector<Move>* safe_moves,
+                                 std::vector<int>* all_ranks) {
   ProbeState result;
   auto root_moves = pos.GetBoard().GenerateLegalMoves();
   // Obtain 50-move counter for the root position
@@ -1681,6 +1682,7 @@ bool SyzygyTablebase::root_probe(const Position& pos, bool has_repeated,
     }
     counter++;
   }
+  if (all_ranks) *all_ranks = std::move(ranks);
   return true;
 }
 
@@ -1689,7 +1691,8 @@ bool SyzygyTablebase::root_probe(const Position& pos, bool has_repeated,
 //
 // A return value false indicates that not all probes were successful.
 bool SyzygyTablebase::root_probe_wdl(const Position& pos,
-                                     std::vector<Move>* safe_moves) {
+                                     std::vector<Move>* safe_moves,
+                                     std::vector<int>* all_ranks) {
   static const int WDL_to_rank[] = {-1000, -899, 0, 899, 1000};
   auto root_moves = pos.GetBoard().GenerateLegalMoves();
   ProbeState result;
@@ -1712,6 +1715,7 @@ bool SyzygyTablebase::root_probe_wdl(const Position& pos,
     }
     counter++;
   }
+  if (all_ranks) *all_ranks = std::move(ranks);
   return true;
 }
 }  // namespace lczero

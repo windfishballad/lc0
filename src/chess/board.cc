@@ -966,6 +966,43 @@ MoveList ChessBoard::GenerateLegalMoves() const {
   return result;
 }
 
+int ChessBoard::CountLegalMoves(int enough, bool* in_check) const {
+  const KingAttackInfo king_attack_info = GenerateKingAttackInfo();
+  *in_check = king_attack_info.in_check();
+
+  // Nearly always, a few pieces which are not pinned have enough moves.
+  if (!*in_check) {
+    const BitBoard occupied = our_pieces_ | their_pieces_;
+    const BitBoard movable =
+        our_pieces_ - king_attack_info.pinned_pieces_ - our_king_;
+    const BitBoard our_pawns = movable & pawns_ & kPawnMask;
+    int count =
+        (BitBoard(our_pawns.as_int() << 8) - our_pieces_ - their_pieces_)
+            .count();
+    for (const Square source : movable - our_pawns) {
+      if (count >= enough) break;
+      BitBoard attacked(0);
+      if (rooks_.get(source)) {
+        attacked = attacked | GetRookAttacks(source, occupied);
+      }
+      if (bishops_.get(source)) {
+        attacked = attacked | GetBishopAttacks(source, occupied);
+      }
+      if (!rooks_.get(source) && !bishops_.get(source)) {
+        attacked = kKnightAttacks[source.as_idx()];
+      }
+      count += (attacked - our_pieces_).count();
+    }
+    if (count >= enough) return count;
+  }
+
+  int count = 0;
+  for (const Move move : GeneratePseudolegalMoves()) {
+    if (!move.is_en_passant() && IsLegalMove(move, king_attack_info)) ++count;
+  }
+  return count;
+}
+
 void ChessBoard::PutPiece(Square square, PieceType piece, bool is_theirs) {
   (is_theirs ? their_pieces_ : our_pieces_).set(square);
   if (piece == kKing) (is_theirs ? their_king_ : our_king_) = square;

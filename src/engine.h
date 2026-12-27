@@ -27,6 +27,9 @@
 
 #pragma once
 
+#include <condition_variable>
+#include <mutex>
+#include <optional>
 #include <vector>
 
 #include "chess/gamestate.h"
@@ -60,7 +63,14 @@ class Engine : public EngineControllerBase {
   void UpdateBackendConfig();
   void EnsureSearchStopped();
   void EnsureSyzygyTablebasesLoaded();
+  void EnsureRmobTablebasesLoaded();
+  // Applies the reset mobility settings to the next search.
+  void ConfigureRmob(const GoParams& params);
   void InitializeSearchPosition(bool for_ponder);
+  // Starts the search with last_go_params_, unless the reset mobility
+  // tablebases already know the best move.
+  void StartSearch();
+  bool RespondFromRmobTablebases();
 
   class UciPonderForwarder;
   std::unique_ptr<UciPonderForwarder> uci_forwarder_;
@@ -72,6 +82,17 @@ class Engine : public EngineControllerBase {
   // Remember previous tablebase paths to detect when to reload them.
   std::string previous_tb_paths_;
   std::unique_ptr<SyzygyTablebase> syzygy_tb_;  // absl_nullable
+
+  std::string previous_rmob_paths_;
+  bool has_rmob_tb_ = false;
+
+  // Whether the last `go` was answered by the reset mobility tablebases, without
+  // a search. The best move is kept until `stop` for `go infinite` and
+  // `go ponder`.
+  bool solved_ = false;
+  std::optional<BestMoveInfo> solved_bestmove_;  // Guarded by solved_mutex_.
+  std::mutex solved_mutex_;
+  std::condition_variable solved_cv_;
 
   // UCI parameters cache to be consistent between `position` and `go`.
   // Defaults ensure correct operation even if `go` comes first.

@@ -100,6 +100,10 @@ class ChessBoard {
   bool HasMatingMaterial() const;
   // Generates legal moves.
   MoveList GenerateLegalMoves() const;
+  // Number of legal moves without the en passant captures. If there are at least
+  // @enough of them, the result can be any number which is at least @enough.
+  // Also returns whether our king is under check.
+  int CountLegalMoves(int enough, bool* in_check) const;
   // Check whether pseudolegal move is legal.
   bool IsLegalMove(Move move, const KingAttackInfo& king_attack_info) const;
 

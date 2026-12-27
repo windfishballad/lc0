@@ -34,6 +34,7 @@
 #include <cstring>
 
 #include "chess/types.h"
+#include "rmob/accrual.h"
 
 namespace lczero {
 
@@ -43,16 +44,31 @@ Position::Position(const Position& parent, Move m)
   const bool is_zeroing = us_board_.ApplyMove(m);
   us_board_.Mirror();
   if (is_zeroing) rule50_ply_ = 0;
+  SetAccrual(is_zeroing ? 0 : -parent.accrual_);
 }
 
 Position::Position(const ChessBoard& board, int rule50_ply, int game_ply)
     : rule50_ply_(rule50_ply), repetitions_(0), ply_count_(game_ply) {
   us_board_ = board;
+  SetAccrual(0);
+}
+
+void Position::SetAccrual(int accrual) {
+  const int tracked_mobility = rmob::TrackedMobility();
+  accrual_ = 0;
+  if (tracked_mobility == 0) return;
+  accrual_ = accrual;
+  bool in_check;
+  const int count = us_board_.CountLegalMoves(tracked_mobility + 1, &in_check);
+  if (count > 0 && count <= tracked_mobility) {
+    accrual_ = rmob::AddMobility(accrual, count, in_check);
+  }
 }
 
 Position Position::FromFen(std::string_view fen) {
   Position pos;
   pos.us_board_.SetFromFen(std::string(fen), &pos.rule50_ply_, &pos.ply_count_);
+  pos.ResetAccrual();
   return pos;
 }
 

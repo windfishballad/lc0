@@ -37,6 +37,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "rmob/rmob.h"
 #include "utils/exception.h"
 #include "utils/logging.h"
 #include "utils/string.h"
@@ -73,7 +74,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>
         {{"position"}, {"fen", "startpos", "moves"}},
         {{"go"},
          {"infinite", "wtime", "btime", "winc", "binc", "movestogo", "depth",
-          "mate", "nodes", "movetime", "searchmoves", "ponder"}},
+          "mate", "nodes", "movetime", "searchmoves", "ponder", "komi"}},
         {{"stop"}, {}},
         {{"ponderhit"}, {}},
         {{"quit"}, {}},
@@ -237,6 +238,10 @@ bool UciLoop::DispatchCommand(
     UCIGOOPTION(nodes);
     UCIGOOPTION(movetime);
 #undef UCIGOOPTION
+    if (ContainsKey(params, "komi") &&
+        !rmob::ParseKomi(GetOrEmpty(params, "komi"), &go_params.komi)) {
+      throw Exception("Invalid komi: " + GetOrEmpty(params, "komi"));
+    }
     engine_->Go(go_params);
   } else if (command == "wait") {
     engine_->Wait();
@@ -322,6 +327,9 @@ void StringUciResponder::OutputThinkingInfo(std::vector<ThinkingInfo>* infos) {
       res += " eps " + std::to_string(info.eps);
     }
     if (info.tb_hits >= 0) res += " tbhits " + std::to_string(info.tb_hits);
+    if (info.rmob_tb_hits >= 0) {
+      res += " rmobtbhits " + std::to_string(info.rmob_tb_hits);
+    }
     if (info.multipv >= 0) res += " multipv " + std::to_string(info.multipv);
 
     if (!info.pv.empty()) {

@@ -546,12 +546,20 @@ class Node {
   uint8_t GetNumEdges() const;
 
   // Makes the node terminal and sets it's score.
+  // With reset mobility draws have a WL too, @draw_wl.
   void MakeTerminal(GameResult result, float plies_left = 1.0f,
-                    Terminal type = Terminal::EndOfGame);
+                    Terminal type = Terminal::EndOfGame, float draw_wl = 0.0f);
   // Makes the node not terminal and recomputes bounds, visits and values.
   // Changes low node as well unless @also_low_node is false.
   void MakeNotTerminal(bool also_low_node = true);
   void SetBounds(GameResult lower, GameResult upper);
+  // Whether something is known about the result.
+  bool HasBounds() const {
+    return lower_bound_ != GameResult::BLACK_WON ||
+           upper_bound_ != GameResult::WHITE_WON;
+  }
+  // Limits WL to the bounds, and D to what WL leaves. Only with reset mobility.
+  void ClampToBounds();
 
   // If this node is not in the process of being expanded by another thread
   // (which can happen only if n==0 and n-in-flight==1), mark the node as
@@ -791,12 +799,20 @@ class LowNode {
   }
 
   // Makes the node terminal and sets it's score.
+  // With reset mobility draws have a WL too, @draw_wl.
   void MakeTerminal(GameResult result, float plies_left = 0.0f,
-                    Terminal type = Terminal::EndOfGame);
+                    Terminal type = Terminal::EndOfGame, float draw_wl = 0.0f);
   // Makes the low node not terminal and recomputes bounds, visits and values
   // using incoming @node.
   void MakeNotTerminal(const Node* node);
   void SetBounds(GameResult lower, GameResult upper);
+  // Whether something is known about the result.
+  bool HasBounds() const {
+    return lower_bound_ != GameResult::BLACK_WON ||
+           upper_bound_ != GameResult::WHITE_WON;
+  }
+  // Limits WL to the bounds, and D to what WL leaves. Only with reset mobility.
+  void ClampToBounds();
 
   // Decrements n-in-flight back.
   void CancelScoreUpdate(uint32_t multivisit);

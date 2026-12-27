@@ -160,6 +160,8 @@ common_files += [
   'src/neural/register.cc',
   'src/neural/shared_params.cc',
   'src/neural/wrapper.cc',
+  'src/rmob/rmob.cc',
+  'src/rmob/rmobprobe.cc',
   'src/search/classic/node.cc',
   'src/syzygy/syzygy.cc',
   'src/trainingdata/reader.cc',
@@ -240,6 +242,8 @@ deps += dependency('libhwy',
                    fallback: ['highway', 'hwy_dep'])
 
 deps += dependency('threads')
+# For the reset mobility tablebases.
+deps += cc.find_library('lzma', has_headers: 'lzma.h', required: true)
 
 #############################################################################
 ## Platform specific files
@@ -1038,6 +1042,11 @@ if get_option('gtest')
     include_directories: includes, link_with: lc0_lib, dependencies: [gtest] + deps
   ), args: '--gtest_output=xml:syzygy.xml', timeout: 90)
 
+  test('RmobTest',
+    executable('rmob_test', 'src/rmob/rmob_test.cc',
+    include_directories: includes, link_with: lc0_lib, dependencies: gtest
+  ), args: '--gtest_output=xml:rmob.xml', timeout: 90)
+
   test('EncodePositionForNN',
     executable('encoder_test', 'src/neural/encoder_test.cc', pb_files,
     include_directories: includes, link_with: lc0_lib,
@@ -1049,6 +1058,13 @@ if get_option('gtest')
                'src/neural/memcache.cc', pb_files,
     include_directories: includes, link_with: lc0_lib, dependencies: [gtest, gmock] + deps),
     args: '--gtest_output=xml:engine_test.xml', timeout: 90)
+
+  test('InstamoveTest',
+    executable('instamove_test', 'src/search/instamove/instamove_test.cc',
+               'src/search/instamove/instamove.cc', 'src/search/register.cc',
+               pb_files,
+    include_directories: includes, link_with: lc0_lib, dependencies: gtest),
+    args: '--gtest_output=xml:instamove_test.xml', timeout: 90)
 endif
 
 

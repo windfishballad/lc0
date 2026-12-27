@@ -67,6 +67,15 @@ class Position {
   // Number of ply with no captures and pawn moves.
   int GetRule50Ply() const { return rule50_ply_; }
 
+  // Best reset mobility secured since the last capture or pawn move, including
+  // what the player to move concedes in this position, see rmob/accrual.h. From
+  // the point of view of the player to move, and 0 if it is not good enough to be
+  // tracked, or if there are no reset mobility tablebases.
+  int GetAccrual() const { return accrual_; }
+  // Computes the accrual again as if nothing was known before this position.
+  // Needed for a starting position if the settings of reset mobility changed.
+  void ResetAccrual() { SetAccrual(0); }
+
   // Gets board from the point of view of player to move.
   const ChessBoard& GetBoard() const { return us_board_; }
 
@@ -76,6 +85,9 @@ class Position {
   std::string DebugString() const;
 
  private:
+  // Sets the accrual, given the one before counting the mobility here.
+  void SetAccrual(int accrual);
+
   // The board from the point of view of the player to move.
   ChessBoard us_board_;
 
@@ -87,6 +99,8 @@ class Position {
   int cycle_length_ = 0;
   // number of half-moves since beginning of the game.
   int ply_count_ = 0;
+  // Reset mobility accrual.
+  int accrual_ = 0;
 };
 
 // GetFen returns a FEN notation for the position.

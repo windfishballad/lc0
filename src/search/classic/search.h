@@ -177,6 +177,8 @@ class Search {
   bool root_is_in_dtz_ = false;
   // tb_hits_ must be initialized before root_move_filter_.
   std::atomic<int> tb_hits_{0};
+  // Hits in the reset mobility tablebases.
+  std::atomic<int> rmob_tb_hits_{0};
   const MoveList root_move_filter_;
 
   mutable SharedMutex nodes_mutex_;

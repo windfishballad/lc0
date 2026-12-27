@@ -29,6 +29,8 @@
 
 #include <algorithm>
 
+#include "rmob/rmob.h"
+
 namespace lczero {
 
 namespace {
@@ -211,10 +213,15 @@ InputPlanes EncodePositionForNN(
     } else {
       if (we_are_black) result[kAuxPlaneBase + 4].SetAll();
     }
+    // Networks have never seen more than 100, which is possible without a
+    // 50-move rule.
+    const int rule50_ply = rmob::HasRule50(history.back())
+                               ? history.back().GetRule50Ply()
+                               : std::min(history.back().GetRule50Ply(), 100);
     if (IsHectopliesFormat(input_format)) {
-      result[kAuxPlaneBase + 5].Fill(history.back().GetRule50Ply() / 100.0f);
+      result[kAuxPlaneBase + 5].Fill(rule50_ply / 100.0f);
     } else {
-      result[kAuxPlaneBase + 5].Fill(history.back().GetRule50Ply());
+      result[kAuxPlaneBase + 5].Fill(rule50_ply);
     }
     // Plane kAuxPlaneBase + 6 used to be movecount plane, now it's all zeros
     // unless we need it for canonical armageddon side to move.

@@ -38,6 +38,7 @@
 #include <sstream>
 #include <thread>
 
+#include "rmob/rmob.h"
 #include "search/dag_classic/search.h"
 #include "utils/trace.h"
 
@@ -252,13 +253,14 @@ void EdgeRef::SortEdges(EdgeIterator edges, int num_edges) {
             [](const Edge& a, const Edge& b) { return a.p_ > b.p_; });
 }
 
-void LowNode::MakeTerminal(GameResult result, float plies_left, Terminal type) {
+void LowNode::MakeTerminal(GameResult result, float plies_left, Terminal type,
+                           float draw_wl) {
   SetBounds(result, result);
   terminal_type_ = type;
   m_ = plies_left;
   if (result == GameResult::DRAW) {
-    wl_ = 0.0f;
-    d_ = 1.0f;
+    wl_ = draw_wl;
+    d_ = 1.0f - std::abs(draw_wl);
   } else if (result == GameResult::WHITE_WON) {
     wl_ = 1.0f;
     d_ = 0.0f;
@@ -312,17 +314,24 @@ void LowNode::SetBounds(GameResult lower, GameResult upper) {
   upper_bound_ = upper;
 }
 
+void LowNode::ClampToBounds() {
+  if (!rmob::IsActive()) return;
+  rmob::ClampToBounds(lower_bound_, upper_bound_, &wl_);
+  d_ = std::clamp<double>(d_, 0.0, 1.0 - std::abs(wl_));
+}
+
 uint8_t Node::GetNumEdges() const {
   return low_node_ ? low_node_->GetNumEdges() : 0;
 }
 
-void Node::MakeTerminal(GameResult result, float plies_left, Terminal type) {
+void Node::MakeTerminal(GameResult result, float plies_left, Terminal type,
+                        float draw_wl) {
   SetBounds(result, result);
   terminal_type_ = type;
   m_ = plies_left;
   if (result == GameResult::DRAW) {
-    wl_ = 0.0f;
-    d_ = 1.0f;
+    wl_ = draw_wl;
+    d_ = 1.0f - std::abs(draw_wl);
   } else if (result == GameResult::WHITE_WON) {
     wl_ = 1.0f;
     d_ = 0.0f;
@@ -373,6 +382,12 @@ void Node::SetBounds(GameResult lower, GameResult upper) {
   upper_bound_ = upper;
 }
 
+void Node::ClampToBounds() {
+  if (!rmob::IsActive()) return;
+  rmob::ClampToBounds(lower_bound_, upper_bound_, &wl_);
+  d_ = std::clamp<double>(d_, 0.0, 1.0 - std::abs(wl_));
+}
+
 bool Node::TryStartScoreUpdate() {
   if (weight_ > 0) {
     n_in_flight_.fetch_add(1, std::memory_order_acq_rel);
@@ -413,6 +428,8 @@ void LowNode::AdjustForTerminal(double v, double d, float m, double divisor,
   wl_ += multiweight * v * divisor;
   d_ += multiweight * d * divisor;
   m_ += static_cast<float>(multiweight) * m * static_cast<float>(divisor);
+  // The adjustments are not exact for values which had been limited.
+  ClampToBounds();
 
   assert(WLDMInvariantsHold());
 }
@@ -444,6 +461,8 @@ void Node::AdjustForTerminal(double v, double d, float m, double divisor,
   wl_ += multiweight * v * divisor;
   d_ += multiweight * d * divisor;
   m_ += static_cast<float>(multiweight) * m * static_cast<float>(divisor);
+  // The adjustments are not exact for values which had been limited.
+  ClampToBounds();
 
   assert(WLDMInvariantsHold());
 }
@@ -528,17 +547,19 @@ LowNode::LowNode(const LowNode& node, Move saved_child)
   }
   if (src) {
     std::construct_at(child_.first_->GetChild(), std::move(*src));
+    // The transposition table can still have the other low node: its child has
+    // to be searched again, as it lost its own low node.
+    src->Trim();
   } else {
-    auto edge =
-        std::find_if(node.child_.first_->GetEdges(num_edges_),
-                     node.child_.first_->GetEdges(num_edges_) + node.num_edges_,
-                     [saved_child](const Edge& edge) {
-                       return edge.GetMove() == saved_child;
-                     });
-    assert(edge != node.child_.first_->GetEdges(num_edges_) + node.num_edges_);
+    // The edges of solid nodes are not at the same place.
+    const auto edges = node.GetEdges();
+    auto edge = std::find_if(edges, edges + node.num_edges_,
+                             [saved_child](const Edge& edge) {
+                               return edge.GetMove() == saved_child;
+                             });
+    assert(edge != edges + node.num_edges_);
     // If the saved child is not found, construct a default Node.
-    std::construct_at(child_.first_->GetChild(), *edge,
-                      edge - node.child_.first_->GetEdges(num_edges_));
+    std::construct_at(child_.first_->GetChild(), *edge, edge - edges);
   }
 }
 
@@ -741,10 +762,22 @@ void LowNode::ReleaseChildrenExceptOne(Move move) {
 void Node::ReleaseChildrenExceptOne(Move move) {
   // Sometime we have no graph yet or a reverted terminal without low node.
   if (low_node_) {
-    if (low_node_->GetChild()->GetMove() != move ||
+    if (low_node_->GetNumParents() > 1 ||
+        low_node_->GetChild()->GetMove() != move ||
         low_node_->GetChild()->GetSibling()->get()) {
       // If low node isn't already a single child, we need to copy low_node to
-      // avoid potential tt low node losing children.
+      // avoid potential tt low node losing children. A low node with a single
+      // child has to be copied too if it is shared. Otherwise a later search
+      // could get to the nodes before the root through the tt.
+      const auto edges = low_node_->GetEdges();
+      const auto end = edges + low_node_->GetNumEdges();
+      if (std::find_if(edges, end, [move](const Edge& edge) {
+            return edge.GetMove() == move;
+          }) == end) {
+        // Nodes before the root can have only the move which was played.
+        low_node_ = MakeShared<LowNode>(MoveList({move}));
+        return;
+      }
       low_node_ = MakeShared<LowNode>(*low_node_, move);
       return;
     }

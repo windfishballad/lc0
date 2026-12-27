@@ -37,6 +37,7 @@
 #include <thread>
 
 #include "neural/encoder.h"
+#include "rmob/rmob.h"
 #include "search/classic/node.h"
 #include "utils/fastmath.h"
 #include "utils/numa.h"
@@ -61,6 +62,13 @@ MoveList MakeRootMoveFilter(const MoveList& searchmoves,
   if (!searchmoves.empty()) return searchmoves;
   const auto& board = history.Last().GetBoard();
   MoveList root_moves;
+  if (rmob::IsActive()) {
+    if (rmob::SyzygyRootMoves(history, syzygy_tb, fast_play, &root_moves,
+                              dtz_success)) {
+      tb_hits->fetch_add(1, std::memory_order_acq_rel);
+    }
+    return root_moves;
+  }
   if (!syzygy_tb || !board.castlings().no_legal_castle() ||
       (board.ours() | board.theirs()).count() > syzygy_tb->max_cardinality()) {
     return root_moves;
@@ -299,6 +307,9 @@ void Search::SendUciInfo() REQUIRES(nodes_mutex_) REQUIRES(counters_mutex_) {
     }
   }
   common_info.tb_hits = tb_hits_.load(std::memory_order_acquire);
+  if (rmob::IsActive()) {
+    common_info.rmob_tb_hits = rmob_tb_hits_.load(std::memory_order_acquire);
+  }
 
   int multipv = 0;
   const auto default_q = -root_node_->GetQ(-draw_score);
@@ -335,7 +346,8 @@ void Search::SendUciInfo() REQUIRES(nodes_mutex_) REQUIRES(counters_mutex_) {
       }
     }
     const auto q = edge.GetQ(default_q, draw_score);
-    if (edge.IsTerminal() && wl != 0.0f) {
+    // Draws can also have a value with reset mobility.
+    if (edge.IsTerminal() && std::abs(wl) == 1.0f) {
       uci_info.mate = std::copysign(
           std::round(edge.GetM(0.0f)) / 2 + (edge.IsTbTerminal() ? 101 : 1),
           wl);
@@ -550,7 +562,10 @@ std::vector<std::string> Search::GetVerboseStats(const Node* node) const {
         up = -up;
         std::swap(lo, up);
       }
-      *oss << (lo == up                                                ? "(T) "
+      *oss << (lo == up && lo == GameResult::DRAW && !n->IsTerminal()
+                   // Drawn, but not known which draw it is (reset mobility).
+                   ? "(D) "
+               : lo == up                                              ? "(T) "
                : lo == GameResult::DRAW && up == GameResult::WHITE_WON ? "(W) "
                : lo == GameResult::BLACK_WON && up == GameResult::DRAW ? "(L) "
                                                                        : "");
@@ -783,7 +798,7 @@ std::vector<EdgeAndNode> Search::GetBestChildrenNoTemperature(Node* parent,
           // terminal.
           const auto wl = edge.GetWL(0.0f);
           // Not safe to access IsTerminal if GetN is 0.
-          if (edge.GetN() == 0 || !edge.IsTerminal() || !wl) {
+          if (edge.GetN() == 0 || !edge.IsTerminal() || std::abs(wl) != 1.0f) {
             return kNonTerminal;
           }
           if (edge.IsTbTerminal()) {
@@ -982,10 +997,10 @@ void Search::PopulateCommonIterationStats(IterationStats* stats) {
       const auto m = m_evaluator.GetMUtility(edge, q);
       const auto q_plus_m = q + m;
       stats->edge_n.push_back(n);
-      if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) > 0.0f) {
+      if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) == 1.0f) {
         stats->win_found = true;
       }
-      if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) < 0.0f) {
+      if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) == -1.0f) {
         stats->num_losing_edges += 1;
       }
       if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) == 1.0f &&
@@ -1587,14 +1602,15 @@ void SearchWorker::EnsureNodeTwoFoldCorrectForDepth(Node* child_node,
     const auto terminal_visits = child_node->GetN();
     for (Node* node_to_revert = child_node; node_to_revert != nullptr;
          node_to_revert = node_to_revert->GetParent()) {
-      // Revert all visits on twofold draw when making it non terminal.
-      node_to_revert->RevertTerminalVisits(wl, d, m + (float)depth_counter,
+      // Revert all visits on twofold draw when making it non terminal. It has a
+      // WL with reset mobility, its sign switches at each depth.
+      node_to_revert->RevertTerminalVisits(depth_counter % 2 ? -wl : wl, d,
+                                           m + (float)depth_counter,
                                            terminal_visits);
       depth_counter++;
       // Even if original tree still exists, we don't want to revert
       // more than until new root.
       if (depth_counter > depth) break;
-      // If wl != 0, we would have to switch signs at each depth.
     }
     // Mark the prior twofold draw as non terminal to extend it again.
     child_node->MakeNotTerminal();
@@ -1969,6 +1985,13 @@ void SearchWorker::ExtendNode(Node* node, int depth,
   const auto& board = history->Last().GetBoard();
   auto legal_moves = board.GenerateLegalMoves();
 
+  // Makes the node terminal with an outcome for the side to move. The node is
+  // from the point of view of the other side.
+  auto make_terminal = [node](rmob::Outcome outcome, float m = 0.0f,
+                              Node::Terminal type = Node::Terminal::EndOfGame) {
+    node->MakeTerminal(-outcome.result, m, type, -outcome.wl);
+  };
+
   // Check whether it's a draw/lose by position. Importantly, we must check
   // these before doing the by-rule checks below.
   if (legal_moves.empty()) {
@@ -1976,7 +1999,7 @@ void SearchWorker::ExtendNode(Node* node, int depth,
     if (board.IsUnderCheck()) {
       node->MakeTerminal(GameResult::WHITE_WON);
     } else {
-      node->MakeTerminal(GameResult::DRAW);
+      make_terminal(rmob::StalematedOutcome(history->Last()));
     }
     return;
   }
@@ -1984,13 +2007,16 @@ void SearchWorker::ExtendNode(Node* node, int depth,
   // We can shortcircuit these draws-by-rule only if they aren't root;
   // if they are root, then thinking about them is the point.
   if (node != search_->root_node_) {
-    if (!board.HasMatingMaterial()) {
+    // With reset mobility a bare king can still have few moves.
+    if (!board.HasMatingMaterial() && !rmob::IsActive()) {
       node->MakeTerminal(GameResult::DRAW);
       return;
     }
 
-    if (history->Last().GetRule50Ply() >= 100) {
-      node->MakeTerminal(GameResult::DRAW);
+    // Draws by rule are worth the reset mobility accrual, if there is one.
+    if (history->Last().GetRule50Ply() >= 100 &&
+        rmob::HasRule50(history->Last())) {
+      make_terminal(rmob::AccrualOutcome(history->Last()));
       return;
     }
 
@@ -1998,53 +2024,41 @@ void SearchWorker::ExtendNode(Node* node, int depth,
     // Mark two-fold repetitions as draws according to settings.
     // Depth starts with 1 at root, so number of plies in PV is depth - 1.
     if (repetitions >= 2) {
-      node->MakeTerminal(GameResult::DRAW);
+      make_terminal(rmob::AccrualOutcome(history->Last()));
       return;
     } else if (repetitions == 1 && depth - 1 >= 4 &&
                params_.GetTwoFoldDraws() &&
                depth - 1 >= history->Last().GetPliesSincePrevRepetition()) {
       const auto cycle_length = history->Last().GetPliesSincePrevRepetition();
       // use plies since first repetition as moves left; exact if forced draw.
-      node->MakeTerminal(GameResult::DRAW, (float)cycle_length,
-                         Node::Terminal::TwoFold);
+      make_terminal(rmob::AccrualOutcome(history->Last()), (float)cycle_length,
+                    Node::Terminal::TwoFold);
       return;
     }
 
     // Neither by-position or by-rule termination, but maybe it's a TB position.
-    if (search_->syzygy_tb_ && !search_->root_is_in_dtz_ &&
-        board.castlings().no_legal_castle() &&
-        history->Last().GetRule50Ply() == 0 &&
-        (board.ours() | board.theirs()).count() <=
-            search_->syzygy_tb_->max_cardinality()) {
-      ProbeState state;
-      const WDLScore wdl =
-          search_->syzygy_tb_->probe_wdl(history->Last(), &state);
-      // Only fail state means the WDL is wrong, probe_wdl may produce correct
-      // result with a stat other than OK.
-      if (state != FAIL) {
-        // TB nodes don't have NN evaluation, assign M from parent node.
-        float m = 0.0f;
-        // Need a lock to access parent, in case MakeSolid is in progress.
-        {
-          SharedMutex::SharedLock lock(search_->nodes_mutex_);
-          auto parent = node->GetParent();
-          if (parent) {
-            m = std::max(0.0f, parent->GetM() - 1.0f);
-          }
+    const auto tb_info = rmob::ProbeTablebases(
+        history->Last(),
+        search_->root_is_in_dtz_ ? nullptr : search_->syzygy_tb_);
+    if (tb_info.kind != rmob::TablebaseInfo::kUnknown) {
+      (tb_info.is_rmob ? search_->rmob_tb_hits_ : search_->tb_hits_)
+          .fetch_add(1, std::memory_order_acq_rel);
+    }
+    if (tb_info.kind == rmob::TablebaseInfo::kTerminal) {
+      // TB nodes don't have NN evaluation, assign M from parent node.
+      float m = 0.0f;
+      // Need a lock to access parent, in case MakeSolid is in progress.
+      {
+        SharedMutex::SharedLock lock(search_->nodes_mutex_);
+        auto parent = node->GetParent();
+        if (parent) {
+          m = std::max(0.0f, parent->GetM() - 1.0f);
         }
-        // If the colors seem backwards, check the checkmate check above.
-        if (wdl == WDL_WIN) {
-          node->MakeTerminal(GameResult::BLACK_WON, m,
-                             Node::Terminal::Tablebase);
-        } else if (wdl == WDL_LOSS) {
-          node->MakeTerminal(GameResult::WHITE_WON, m,
-                             Node::Terminal::Tablebase);
-        } else {  // Cursed wins and blessed losses count as draws.
-          node->MakeTerminal(GameResult::DRAW, m, Node::Terminal::Tablebase);
-        }
-        search_->tb_hits_.fetch_add(1, std::memory_order_acq_rel);
-        return;
       }
+      make_terminal(tb_info.outcome, m, Node::Terminal::Tablebase);
+      return;
+    } else if (tb_info.kind == rmob::TablebaseInfo::kRange) {
+      node->SetBounds(-tb_info.upper, -tb_info.lower);
     }
   }
 
@@ -2233,6 +2247,8 @@ void SearchWorker::FetchSingleNodeResult(NodeToProcess* node_to_process) {
                    : params_.GetWDLRescaleDiff(),
                sign, false, params_.GetWDLMaxS());
   }
+  const auto [lower, upper] = node->GetBounds();
+  rmob::ClampToBounds(lower, upper, &node_to_process->eval->q);
   for (size_t p_idx = 0; auto& edge : node->Edges()) {
     edge.edge()->SetP(node_to_process->eval->p[p_idx++]);
   }
@@ -2272,8 +2288,10 @@ void SearchWorker::DoBackupUpdateSingleNode(
   }
 
   // For the first visit to a terminal, maybe update parent bounds too.
-  auto update_parent_bounds =
-      params_.GetStickyEndgames() && node->IsTerminal() && !node->GetN();
+  // Other nodes only have bounds at this point with reset mobility.
+  auto update_parent_bounds = params_.GetStickyEndgames() &&
+                              (node->IsTerminal() || node->HasBounds()) &&
+                              !node->GetN();
 
   // Backup V value up to a root. After 1 visit, V = Q.
   float v = node_to_process.eval->q;
@@ -2294,11 +2312,16 @@ void SearchWorker::DoBackupUpdateSingleNode(
       v = n->GetWL();
       d = n->GetD();
       m = n->GetM();
+    } else if (n->HasBounds()) {
+      const auto [lower, upper] = n->GetBounds();
+      rmob::ClampBackup(lower, upper, &v, &v_delta);
     }
     n->FinalizeScoreUpdate(v, d, m, node_to_process.multivisit);
     if (n_to_fix > 0 && !n->IsTerminal()) {
       n->AdjustForTerminal(v_delta, d_delta, m_delta, n_to_fix);
     }
+    // The bounds can be more recent than the previous visits.
+    if (n->HasBounds()) n->ClampToBounds();
     if (n->GetN() >= solid_threshold) {
       if (n->MakeSolid() && n == search_->root_node_) {
         // If we make the root solid, the current_best_edge_ becomes invalid and
@@ -2364,10 +2387,21 @@ bool SearchWorker::MaybeSetBounds(Node* p, float m, int* n_to_fix,
   // ( 1, 1) Win (highest bounds)
   auto lower = GameResult::BLACK_WON;
   auto upper = GameResult::BLACK_WON;
+  // With reset mobility draws are not all equal: the best one among the edges,
+  // and whether the others are known too.
+  float draw_wl = -rmob::MaxDrawWL();
+  bool all_draws_known = true;
   for (const auto& edge : p->Edges()) {
     const auto [edge_lower, edge_upper] = edge.GetBounds();
     lower = std::max(edge_lower, lower);
     upper = std::max(edge_upper, upper);
+    if (edge_upper == GameResult::DRAW) {
+      if (edge.GetN() > 0 && edge.IsTerminal()) {
+        draw_wl = std::max(draw_wl, edge.GetWL(0.0f));
+      } else {
+        all_draws_known = false;
+      }
+    }
 
     // Checkmate is the best, so short-circuit.
     const auto is_tb = edge.IsTbTerminal();
@@ -2393,7 +2427,9 @@ bool SearchWorker::MaybeSetBounds(Node* p, float m, int* n_to_fix,
   // Nothing left to do for ancestors if the parent would be a regular node.
   if (lower == GameResult::BLACK_WON && upper == GameResult::WHITE_WON) {
     return false;
-  } else if (lower == upper) {
+  } else if (lower == upper &&
+             (upper != GameResult::DRAW || all_draws_known ||
+              draw_wl >= rmob::MaxDrawWL())) {
     // Search can stop at the parent if the bounds can't change anymore, so make
     // it terminal preferring shorter wins and longer losses.
     *n_to_fix = p->GetN();
@@ -2404,7 +2440,8 @@ bool SearchWorker::MaybeSetBounds(Node* p, float m, int* n_to_fix,
     p->MakeTerminal(
         -upper,
         (upper == GameResult::BLACK_WON ? std::max(losing_m, m) : m) + 1.0f,
-        prefer_tb ? Node::Terminal::Tablebase : Node::Terminal::EndOfGame);
+        prefer_tb ? Node::Terminal::Tablebase : Node::Terminal::EndOfGame,
+        0.0f - draw_wl);
     // Negate v_delta because we're calculating for the parent, but immediately
     // afterwards we'll negate v_delta in case it has come from the child.
     *v_delta = -(p->GetWL() - cur_v);

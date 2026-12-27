@@ -83,6 +83,8 @@ struct ThinkingInfo {
   std::optional<WDL> wdl = std::nullopt;
   // Number of successful TB probes (not the same as playouts ending in TB hit).
   int tb_hits = -1;
+  // The same for the reset mobility tablebases.
+  int rmob_tb_hits = -1;
   // Best line found. Moves are from perspective of white player.
   std::vector<Move> pv = {};
   // Multipv index.

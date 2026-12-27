@@ -40,6 +40,7 @@
 #include <sstream>
 #include <thread>
 
+#include "rmob/rmob.h"
 #include "search/dag_classic/node.h"
 #include "utils/fastmath.h"
 #include "utils/numa.h"
@@ -73,6 +74,13 @@ MoveList MakeRootMoveFilter(const MoveList& searchmoves,
   if (!searchmoves.empty()) return searchmoves;
   const auto& board = history.Last().GetBoard();
   MoveList root_moves;
+  if (rmob::IsActive()) {
+    if (rmob::SyzygyRootMoves(history, syzygy_tb, fast_play, &root_moves,
+                              dtz_success)) {
+      tb_hits->fetch_add(1, std::memory_order_acq_rel);
+    }
+    return root_moves;
+  }
   if (!syzygy_tb || !board.castlings().no_legal_castle() ||
       (board.ours() | board.theirs()).count() > syzygy_tb->max_cardinality()) {
     return root_moves;
@@ -164,21 +172,25 @@ class MEvaluator {
 // safe two-fold or a draw by repetition and return the number of safe
 // repetitions and moves_left.
 // Depth starts with 0 at root, so number of plies in PV equals depth.
-std::pair<int, int> GetRepetitions(int depth, const Position& position,
-                                   const SearchParams& params) {
+// The last value is the WL of the draw from the point of view of the node, as
+// with reset mobility the accrual stands.
+std::tuple<int, int, float> GetRepetitions(int depth, const Position& position,
+                                           const SearchParams& params) {
   const auto repetitions = position.GetRepetitions();
 
-  if (repetitions == 0) return {0, 0};
+  if (repetitions == 0) return {0, 0, 0.0f};
 
+  // The outcome is for the side to move, and the node for the other one.
+  const float draw_wl = (-rmob::AccrualOutcome(position)).wl;
   const auto plies = position.GetPliesSincePrevRepetition();
-  if (repetitions >= 2) return {repetitions, plies};
+  if (repetitions >= 2) return {repetitions, plies, draw_wl};
 
   if (params.GetTwoFoldDraws() && /*repetitions == 1 &&*/ depth >= 4 &&
       depth >= plies) {
-    return {1, plies};
+    return {1, plies, draw_wl};
   }
 
-  return {0, 0};
+  return {0, 0, 0.0f};
 }
 
 struct PickTaskGather final : public TaskQueue::PickTask {
@@ -239,9 +251,10 @@ struct PickTaskGather final : public TaskQueue::PickTask {
     auto& full_path = *workspace.full_path.back();
 
     history.Append(move_);
-    auto [child_repetitions, child_moves_left] =
+    auto [child_repetitions, child_moves_left, child_repetition_wl] =
         GetRepetitions(full_path.size(), history.Last(), worker_.GetParams());
-    full_path.push_back({node_, child_repetitions, child_moves_left});
+    full_path.push_back(
+        {node_, child_repetitions, child_moves_left, child_repetition_wl});
 
     int c = worker_.PickNodesToExtendTask(collision_limit_, tid);
     worker_.AddCollisions(c);
@@ -1132,6 +1145,9 @@ void Search::SendUciInfo(const classic::IterationStats& stats)
   }
   common_info.tb_hits = tb_hits_.load(std::memory_order_acquire);
   common_info.hashfull = tt_->GetLoadFactor() * 1000.0f;
+  if (rmob::IsActive()) {
+    common_info.rmob_tb_hits = rmob_tb_hits_.load(std::memory_order_acquire);
+  }
 
   int multipv = 0;
   const auto default_q = -root_node_->GetQ(-draw_score);
@@ -1167,7 +1183,8 @@ void Search::SendUciInfo(const classic::IterationStats& stats)
       }
     }
     const auto q = edge.GetQ(default_q, draw_score);
-    if (edge.IsTerminal() && wl != 0.0f) {
+    // Draws can also have a value with reset mobility.
+    if (edge.IsTerminal() && std::abs(wl) == 1.0f) {
       uci_info.mate = std::copysign(
           std::round(edge.GetM(0.0f) + 1) / 2 + (edge.IsTbTerminal() ? 100 : 0),
           wl);
@@ -1433,7 +1450,10 @@ std::vector<std::string> Search::GetVerboseStats(
         up = -up;
         std::swap(lo, up);
       }
-      *oss << (lo == up                                                ? "(T) "
+      *oss << (lo == up && lo == GameResult::DRAW && !n->IsTerminal()
+                   // Drawn, but not known which draw it is (reset mobility).
+                   ? "(D) "
+               : lo == up                                              ? "(T) "
                : lo == GameResult::DRAW && up == GameResult::WHITE_WON ? "(W) "
                : lo == GameResult::BLACK_WON && up == GameResult::DRAW ? "(L) "
                                                                        : "");
@@ -1664,7 +1684,7 @@ std::vector<EdgeAndNode> Search::GetBestChildrenNoTemperature(Node* parent,
           // terminal.
           const auto wl = edge.GetWL(0.0f);
           // Not safe to access IsTerminal if GetN is 0.
-          if (edge.GetN() == 0 || !edge.IsTerminal() || !wl) {
+          if (edge.GetN() == 0 || !edge.IsTerminal() || std::abs(wl) != 1.0f) {
             return kNonTerminal;
           }
           if (edge.IsTbTerminal()) {
@@ -1883,10 +1903,10 @@ void Search::PopulateCommonIterationStats(classic::IterationStats* stats) {
       const auto m = m_evaluator.GetMUtility(edge, q);
       const auto q_plus_m = q + m;
       stats->edge_n.push_back(n);
-      if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) > 0.0f) {
+      if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) == 1.0f) {
         stats->win_found = true;
       }
-      if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) < 0.0f) {
+      if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) == -1.0f) {
         stats->num_losing_edges += 1;
       }
       if (n > 0 && edge.IsTerminal() && edge.GetWL(0.0f) == 1.0f &&
@@ -2510,7 +2530,9 @@ bool SearchWorker::GatherMinibatch() {
     // massive nps drop.
     int thread_count = search_->thread_count_.load(std::memory_order_relaxed);
 
-    if (thread_count == 0 ||
+    // The root has to be evaluated even after a very early stop, as there would
+    // be no best move otherwise.
+    if ((thread_count == 0 && cur_n > 0) ||
         (thread_count > 1 && minibatch_size > 0 &&
          static_cast<int>(computation_->UsedBatchSize()) >
              params_.GetIdlingMinimumWork() &&
@@ -2540,8 +2562,6 @@ bool SearchWorker::GatherMinibatch() {
     completed_out_of_order += ooo_size;
     number_out_of_order =
         state_.delayedooobatch_.size() + completed_out_of_order;
-
-    assert(thread_count > 1 || (number_out_of_order > 0 || minibatch_size > 0));
 
     if (minibatch_size == 0 && number_out_of_order == 0) break;
 
@@ -2653,8 +2673,9 @@ std::tuple<int, int> SearchWorker::PickNodesToExtend(int collision_limit)
   std::tuple<int, int> rv;
   {
     assert(workspace.history.empty() && workspace.full_path.empty());
-    auto frame = workspace.Push({{std::make_tuple(search_->root_node_, 0, 0)}},
-                                {}, search_->played_history_);
+    auto frame =
+        workspace.Push({{std::make_tuple(search_->root_node_, 0, 0, 0.0f)}}, {},
+                       search_->played_history_);
     rv = PickNodesToExtendTask<true>(collision_limit, tid_,
                                      search_->current_best_edge_);
   }
@@ -2721,7 +2742,7 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
   auto& full_path = *workspace->full_path.back();
   assert((int)full_path.size() ==
          history.GetLength() - search_->played_history_.GetLength() + 1);
-  auto [node, repetitions, moves_left] = full_path.back();
+  auto [node, repetitions, moves_left, repetition_wl] = full_path.back();
 
   auto& cur_iters = workspace->cur_iters;
 
@@ -2788,7 +2809,8 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
         full_path.pop_back();
       } while (saved_is_last_child);
       assert(!full_path.empty());
-      std::tie(node, repetitions, moves_left) = full_path.back();
+      std::tie(node, repetitions, moves_left, repetition_wl) =
+          full_path.back();
     } else {
       // Compiler can overwrite these stack variables if there is recursion to
       // a task. This 1 is 'filled pre-emptively'.
@@ -2964,9 +2986,10 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
 
         Node* child_node = best_edge.GetOrSpawnNode(/* parent */ node);
         history.Append(best_edge.GetMove());
-        auto [child_repetitions, child_moves_left] =
+        auto [child_repetitions, child_moves_left, child_repetition_wl] =
             GetRepetitions(full_path.size(), history.Last(), params_);
-        full_path.push_back({child_node, child_repetitions, child_moves_left});
+        full_path.push_back({child_node, child_repetitions, child_moves_left,
+                             child_repetition_wl});
         visits_to_perform[best_idx].large_branch_ =
             child_node->GetN() > large_branch_limit;
         if (child_node->TryStartScoreUpdate()) {
@@ -3100,9 +3123,9 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
       std::advance(child, index);
       node = child.GetOrSpawnNode(/* parent */ node);
       history.Append(child.GetMove());
-      std::tie(repetitions, moves_left) =
+      std::tie(repetitions, moves_left, repetition_wl) =
           GetRepetitions(full_path.size(), history.Last(), params_);
-      full_path.push_back({node, repetitions, moves_left});
+      full_path.push_back({node, repetitions, moves_left, repetition_wl});
     }
   }
   assert(!starting_from_root ||
@@ -3223,26 +3246,38 @@ void SearchWorker::ExtendNode(NodeToProcess& picked_node,
   // Check whether it's a draw/lose by position. Importantly, we must check
   // these before doing the by-rule checks below.
   auto node = std::get<0>(path.back());
+  // Makes the node terminal with an outcome for the side to move. The node is
+  // from the point of view of the other side.
+  auto make_terminal = [node](rmob::Outcome outcome, float m = 1.0f,
+                              Terminal type = Terminal::EndOfGame) {
+    node->MakeTerminal(-outcome.result, m, type, -outcome.wl);
+  };
   if (legal_moves.empty()) {
     // Could be a checkmate or a stalemate
     if (board.IsUnderCheck()) {
       node->MakeTerminal(GameResult::WHITE_WON);
     } else {
-      node->MakeTerminal(GameResult::DRAW);
+      make_terminal(rmob::StalematedOutcome(history.Last()));
     }
     return;
   }
 
+  // What tablebases know if it isn't enough to make the node terminal.
+  rmob::TablebaseInfo tb_info;
+
   // We can shortcircuit these draws-by-rule only if they aren't root;
   // if they are root, then thinking about them is the point.
   if (node != search_->root_node_) {
-    if (!board.HasMatingMaterial()) {
+    // With reset mobility a bare king can still have few moves.
+    if (!board.HasMatingMaterial() && !rmob::IsActive()) {
       node->MakeTerminal(GameResult::DRAW);
       return;
     }
 
-    if (history.Last().GetRule50Ply() >= 100) {
-      node->MakeTerminal(GameResult::DRAW);
+    // Draws by rule are worth the reset mobility accrual, if there is one.
+    if (history.Last().GetRule50Ply() >= 100 &&
+        rmob::HasRule50(history.Last())) {
+      make_terminal(rmob::AccrualOutcome(history.Last()));
       return;
     }
 
@@ -3252,32 +3287,22 @@ void SearchWorker::ExtendNode(NodeToProcess& picked_node,
     }
     // Neither by-position or by-rule termination, but maybe it's a TB
     // position.
-    else if (search_->syzygy_tb_ && !search_->root_is_in_dtz_ &&
-             board.castlings().no_legal_castle() &&
-             history.Last().GetRule50Ply() == 0 &&
-             (board.ours() | board.theirs()).count() <=
-                 search_->syzygy_tb_->max_cardinality()) {
-      ProbeState state;
-      const WDLScore wdl =
-          search_->syzygy_tb_->probe_wdl(history.Last(), &state);
-      // Only fail state means the WDL is wrong, probe_wdl may produce correct
-      // result with a stat other than OK.
-      if (state != FAIL) {
+    else {
+      tb_info = rmob::ProbeTablebases(
+          history.Last(),
+          search_->root_is_in_dtz_ ? nullptr : search_->syzygy_tb_);
+      if (tb_info.kind != rmob::TablebaseInfo::kUnknown) {
+        (tb_info.is_rmob ? search_->rmob_tb_hits_ : search_->tb_hits_)
+            .fetch_add(1, std::memory_order_acq_rel);
+      }
+      if (tb_info.kind == rmob::TablebaseInfo::kTerminal) {
         // TB nodes don't have NN evaluation, assign M from parent node.
         float m = 0.0f;
         if (path.size() > 1) {
           auto parent = std::get<0>(path[path.size() - 2]);
           m = std::max(0.0f, parent->GetM() - 1.0f);
         }
-        // If the colors seem backwards, check the checkmate check above.
-        if (wdl == WDL_WIN) {
-          node->MakeTerminal(GameResult::BLACK_WON, m, Terminal::Tablebase);
-        } else if (wdl == WDL_LOSS) {
-          node->MakeTerminal(GameResult::WHITE_WON, m, Terminal::Tablebase);
-        } else {  // Cursed wins and blessed losses count as draws.
-          node->MakeTerminal(GameResult::DRAW, m, Terminal::Tablebase);
-        }
-        search_->tb_hits_.fetch_add(1, std::memory_order_acq_rel);
+        make_terminal(tb_info.outcome, m, Terminal::Tablebase);
         return;
       }
     }
@@ -3286,12 +3311,20 @@ void SearchWorker::ExtendNode(NodeToProcess& picked_node,
   // Check the transposition table first and NN cache second before asking for
   // NN evaluation.
   auto hash = history.HashLast(params_.GetCacheHistoryLength() + 1);
+  // With reset mobility the value of a position depends on the accrual.
+  if (const int accrual = history.Last().GetAccrual();
+      rmob::IsActive() && accrual != 0) {
+    hash = HashCat(hash, accrual);
+  }
   auto entry = search_->tt_->LookupAndPin(hash);
   bool tt_hit = true;
   if (!entry) {
     auto new_node = search_->root_node_ == node
                         ? MakeShared<LowNode>(legal_moves, LowNode::RootTag{})
                         : MakeShared<LowNode>(legal_moves);
+    if (tb_info.kind == rmob::TablebaseInfo::kRange) {
+      new_node->SetBounds(tb_info.lower, tb_info.upper);
+    }
     bool inserted;
     std::tie(entry, inserted) =
         search_->tt_->Emplace(hash, std::move(new_node));
@@ -3407,6 +3440,8 @@ void SearchWorker::FetchSingleNodeResult(const NodeToProcess* node_to_process,
   Node* node = std::get<0>(path.back());
   const auto& low_node = node->GetLowNode();
   assert(low_node);
+  const auto [lower, upper] = low_node->GetBounds();
+  rmob::ClampToBounds(lower, upper, &eval.q);
   low_node->SetNNEval(&eval);
   low_node->SortEdges();
 
@@ -3529,7 +3564,7 @@ bool SearchWorker::MaybeAdjustForTerminalOrTransposition(
         r = GameResult::DRAW;
       }
 
-      n->MakeTerminal(r, m, tt);
+      n->MakeTerminal(r, m, tt, v);
       update_parent_bounds = true;
     } else {
       auto [lower, upper] = nl->GetBounds();
@@ -3551,7 +3586,7 @@ bool SearchWorker::MaybeAdjustForTerminalOrTransposition(
 template <bool use_tasks>
 SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
     const NodeToProcess& node_to_process, const BackupPath& path) {
-  auto [n, nr, nm] = path.back();
+  auto [n, nr, nm, nw] = path.back();
 
   const auto& nl = n->GetLowNode();
   using MutexType = std::remove_cvref_t<decltype(nl->GetMutex())>;
@@ -3606,8 +3641,9 @@ SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
       return {};
     }
     if (nr > 0) {
-      v = 0.0;
-      d = 1.0;
+      // The low node is from the point of view of the side to move.
+      v = 0.0 - nw;
+      d = 1.0 - std::abs(nw);
       m = nr >= 2 ? 0.0f : nm;
       if (node_to_process.nn_queried) {
         // Adjust NN evaluation to match the repetition evaluation.
@@ -3623,7 +3659,10 @@ SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
       }
       if (nr > 1 && nm >= static_cast<int>(path.size()) && !nl->IsTerminal()) {
         // Draw by repetition cannot be avoided anymore.
-        nl->MakeTerminal(GameResult::DRAW, m);
+        nl->MakeTerminal(v == 1.0    ? GameResult::WHITE_WON
+                         : v == -1.0 ? GameResult::BLACK_WON
+                                     : GameResult::DRAW,
+                         m, Terminal::EndOfGame, v);
       }
     } else {
       avg_weight = std::min(avg_weight, nl->GetWeight());
@@ -3656,10 +3695,12 @@ SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
     if (weight_to_fix > 0 && !n->IsTerminal()) {
       n->AdjustForTerminal(v_delta, d_delta, m_delta, divisor, weight_to_fix);
     }
+    // The bounds can be more recent than the previous visits.
+    if (n->HasBounds()) n->ClampToBounds();
 
     // Nothing left to do without ancestors to update.
     if (++it == path.crend()) break;
-    auto [p, pr, pm] = *it;
+    auto [p, pr, pm, pw] = *it;
     const auto& pl = p->GetLowNode();
 
     std::unique_lock<MutexType> low_lock;
@@ -3678,11 +3719,15 @@ SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
       d = pl->GetD();
       m = pl->GetM();
       weight_to_fix = 0.0f;
+    } else if (pl->HasBounds()) {
+      const auto [lower, upper] = pl->GetBounds();
+      rmob::ClampBackup(lower, upper, &v, &v_delta);
     }
     divisor = pl->FinalizeScoreUpdate(v, d, m, avg_weight);
     if (weight_to_fix > 0) {
       pl->AdjustForTerminal(v_delta, d_delta, m_delta, divisor, weight_to_fix);
     }
+    if (pl->HasBounds()) pl->ClampToBounds();
 
     // Try setting parent bounds except the root or those already terminal.
     update_parent_bounds = update_parent_bounds && p != search_->root_node_ &&
@@ -3709,6 +3754,7 @@ SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
     n = p;
     nr = pr;
     nm = pm;
+    nw = pw;
   }
   if (use_tasks) {
     node_lock.unlock();
@@ -3741,6 +3787,10 @@ bool SearchWorker::MaybeSetBounds(Node* p, float m,
   // ( 1, 1) Win (highest bounds)
   auto lower = GameResult::BLACK_WON;
   auto upper = GameResult::BLACK_WON;
+  // With reset mobility draws are not all equal: the best one among the edges,
+  // and whether the others are known too.
+  float draw_wl = -rmob::MaxDrawWL();
+  bool all_draws_known = true;
   const auto& pl = p->GetLowNode();
   Node::Iterator range = p->Edges();
   // We unlock temporary to avoid lock ordering issues.
@@ -3759,6 +3809,13 @@ bool SearchWorker::MaybeSetBounds(Node* p, float m,
     const auto [edge_lower, edge_upper] = edge.GetBounds();
     lower = std::max(edge_lower, lower);
     upper = std::max(edge_upper, upper);
+    if (edge_upper == GameResult::DRAW) {
+      if (edge.GetN() > 0 && edge.IsTerminal()) {
+        draw_wl = std::max<float>(draw_wl, edge.GetWL(0.0f));
+      } else {
+        all_draws_known = false;
+      }
+    }
 
     // Checkmate is the best, so short-circuit.
     const auto is_tb = edge.IsTbTerminal();
@@ -3790,12 +3847,17 @@ bool SearchWorker::MaybeSetBounds(Node* p, float m,
     return false;
   }
 
-  if (lower == upper) {
+  // Another thread was faster.
+  if (rmob::IsActive() && pl->IsTerminal()) return true;
+
+  if (lower == upper &&
+      (upper != GameResult::DRAW || all_draws_known ||
+       draw_wl >= rmob::MaxDrawWL())) {
     // Search can stop at the parent if the bounds can't change anymore, so
     // make it terminal preferring shorter wins and longer losses.
     pl->MakeTerminal(
         upper, (upper == GameResult::BLACK_WON ? std::max(losing_m, m) : m),
-        prefer_tb ? Terminal::Tablebase : Terminal::EndOfGame);
+        prefer_tb ? Terminal::Tablebase : Terminal::EndOfGame, draw_wl);
   } else {
     auto [cur_lower, cur_upper] = pl->GetBounds();
     if (lower == cur_lower && upper == cur_upper) {

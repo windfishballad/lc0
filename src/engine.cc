@@ -28,12 +28,14 @@
 #include "engine.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "chess/position.h"
 #include "neural/backend.h"
 #include "neural/memcache.h"
 #include "neural/register.h"
 #include "neural/shared_params.h"
+#include "rmob/rmob.h"
 #include "syzygy/syzygy.h"
 
 namespace lczero {
@@ -45,6 +47,23 @@ const OptionId kSyzygyTablebaseId{
          "List of Syzygy tablebase directories, list entries separated by "
          "system separator (\";\" for Windows, \":\" for Linux).",
      .short_flag = 's',
+     .visibility = OptionId::kAlwaysVisible}};
+const OptionId kRmobTablebaseId{
+    {.long_flag = "rmob-paths",
+     .uci_option = "RmobPath",
+     .help_text =
+         "List of reset mobility tablebase directories, list entries separated "
+         "by \":\". With these tables the engine plays for reset mobility: "
+         "draws are worth more or less depending on the number of legal moves "
+         "that the sides have left to each other since the last capture or "
+         "pawn move.",
+     .visibility = OptionId::kAlwaysVisible}};
+const OptionId kRmobProbeLimitId{
+    {.long_flag = "rmob-probe-limit",
+     .uci_option = "RmobProbeLimit",
+     .help_text = "Largest number of pieces of the positions for which reset "
+                  "mobility tablebases are used. There is no 50-move rule in "
+                  "these positions. 0 gives the normal rules of chess.",
      .visibility = OptionId::kAlwaysVisible}};
 const OptionId kStrictUciTiming{
     {.long_flag = "strict-uci-timing",
@@ -67,6 +86,8 @@ const OptionId kPreload{"preload", "",
 void Engine::PopulateOptions(OptionsParser* options) {
   options->Add<BoolOption>(kPonderId) = false;
   options->Add<StringOption>(kSyzygyTablebaseId);
+  options->Add<StringOption>(kRmobTablebaseId);
+  options->Add<IntOption>(kRmobProbeLimitId, 0, 6) = 6;
   options->Add<BoolOption>(kStrictUciTiming) = false;
   options->Add<BoolOption>(kPreload) = false;
 }
@@ -151,12 +172,18 @@ Engine::Engine(const SearchFactory& factory, const OptionsDict& opts)
   if (options_.Get<bool>(kPreload)) {
     UpdateBackendConfig();
     EnsureSyzygyTablebasesLoaded();
+    EnsureRmobTablebasesLoaded();
   }
 }
 
 Engine::~Engine() { EnsureSearchStopped(); }
 
 void Engine::EnsureSearchStopped() {
+  {
+    std::lock_guard<std::mutex> lock(solved_mutex_);
+    solved_bestmove_.reset();
+  }
+  solved_cv_.notify_all();
   search_->AbortSearch();
   search_->WaitSearch();
 }
@@ -199,6 +226,39 @@ void Engine::EnsureSyzygyTablebasesLoaded() {
   search_->SetSyzygyTablebase(syzygy_tb_.get());
 }
 
+void Engine::EnsureRmobTablebasesLoaded() {
+  const std::string paths = options_.Get<std::string>(kRmobTablebaseId);
+  if (paths == previous_rmob_paths_) return;
+  previous_rmob_paths_ = paths;
+
+  if (paths.empty()) {
+    LOGFILE << "Reset the reset mobility tablebases.";
+  } else {
+    CERR << "Loading reset mobility tablebases from " << paths;
+  }
+  const int pieces = rmob::LoadTablebases(paths);
+  has_rmob_tb_ = pieces > 0;
+  if (has_rmob_tb_) {
+    CERR << "Found reset mobility tablebases up to " << pieces << " pieces.";
+  } else if (!paths.empty()) {
+    CERR << "Failed to load reset mobility tablebases!";
+  }
+}
+
+void Engine::ConfigureRmob(const GoParams& params) {
+  // The settings are used by the search, so it can't be running.
+  if (has_rmob_tb_ || rmob::IsActive()) EnsureSearchStopped();
+  if (rmob::Configure(options_.Get<int>(kRmobProbeLimitId), params.komi)) {
+    // The values in the tree were for other rules.
+    search_->NewGame();
+  }
+  if (params.komi != 0 && !rmob::IsActive()) {
+    std::vector<ThinkingInfo> infos(1);
+    infos[0].comment = "komi ignored without reset mobility tablebases";
+    uci_forwarder_->OutputThinkingInfo(&infos);
+  }
+}
+
 // Initializes the search with either the specified position for the normal
 // search or the position one ply trimmed for the ponder search.
 void Engine::InitializeSearchPosition(bool for_ponder) {
@@ -222,6 +282,7 @@ void Engine::SetPosition(const std::string& fen,
   search_->StartClock();
   UpdateBackendConfig();
   EnsureSyzygyTablebasesLoaded();
+  EnsureRmobTablebasesLoaded();
   last_position_ = MakeGameState(fen, moves);
 }
 
@@ -233,29 +294,126 @@ void Engine::NewGame() {
 }
 
 void Engine::Go(const GoParams& params) {
+  ConfigureRmob(params);
   if ((strict_uci_timing_ && isready_seen_) ||
       !(params.wtime || params.btime)) {
     search_->StartClock();
   }
   if (!last_position_) NewGame();
-  InitializeSearchPosition(params.ponder);
   last_go_params_ = params;
-  search_->StartSearch(params);
+  StartSearch();
+}
+
+void Engine::StartSearch() {
+  // The position may have been set with other settings.
+  last_position_->startpos.ResetAccrual();
+  solved_ = RespondFromRmobTablebases();
+  if (solved_) return;
+  InitializeSearchPosition(last_go_params_->ponder);
+  search_->StartSearch(*last_go_params_);
+}
+
+bool Engine::RespondFromRmobTablebases() {
+  if (!rmob::IsActive()) return false;
+  const GoParams& params = *last_go_params_;
+  PositionHistory history;
+  history.Reset(last_position_->startpos);
+  for (const Move move : last_position_->moves) history.Append(move);
+  const Position& pos = history.Last();
+  const bool black = pos.IsBlackToMove();
+
+  MoveList searchmoves;
+  const MoveList legal_moves = pos.GetBoard().GenerateLegalMoves();
+  for (const std::string& text : params.searchmoves) {
+    const Move move = pos.GetBoard().ParseMove(text);
+    if (std::find(legal_moves.begin(), legal_moves.end(), move) !=
+        legal_moves.end()) {
+      searchmoves.push_back(move);
+    }
+  }
+  if (searchmoves.empty() && !params.searchmoves.empty()) return false;
+  const auto ranked = rmob::RankRootMoves(history, searchmoves);
+  if (ranked.empty()) return false;
+
+  const rmob::RankedMove& best = ranked.front();
+  Move bestmove = best.move;
+  if (black) bestmove.Flip();
+  // While pondering the output is about the position before the ponder move.
+  if (!params.ponder) {
+    const rmob::Outcome outcome = rmob::ScoreOutcome(best.score, black);
+    ThinkingInfo info{
+        .depth = 1,
+        .seldepth = 1,
+        .nodes = static_cast<int64_t>(ranked.size()),
+        .wdl =
+            ThinkingInfo::WDL{
+                .w = static_cast<int>(std::max(outcome.wl, 0.0f) * 1000),
+                .d = static_cast<int>((1.0f - std::abs(outcome.wl)) * 1000),
+                .l = static_cast<int>(std::max(-outcome.wl, 0.0f) * 1000)},
+        .tb_hits = 0,
+        .rmob_tb_hits = static_cast<int>(ranked.size()),
+        .pv = {bestmove},
+        .comment = "rmob " + rmob::ScoreToString(best.score)};
+    if (std::abs(best.score) == rmob::kScoreMate) {
+      const int distance = std::max(best.distance, 1);
+      info.mate = best.score > 0 ? distance : -distance;
+    } else {
+      // Centipawns as in the search.
+      info.score = static_cast<int>(45 * std::tan(1.56728071628 * outcome.wl));
+    }
+    info.comment +=
+        " in " + std::to_string(best.distance) + " accrual " + rmob::ScoreToString(rmob::FullAccrual(history));
+    if (rmob::Komi() != 0) {
+      info.comment += outcome.result == GameResult::WHITE_WON   ? " komi win"
+                      : outcome.result == GameResult::BLACK_WON ? " komi loss"
+                                                                : " komi draw";
+    }
+    std::vector<ThinkingInfo> infos = {info};
+    uci_forwarder_->OutputThinkingInfo(&infos);
+  }
+
+  BestMoveInfo bestmove_info(bestmove);
+  if (params.infinite || params.ponder) {
+    // Only after a stop.
+    std::lock_guard<std::mutex> lock(solved_mutex_);
+    solved_bestmove_ = bestmove_info;
+  } else {
+    uci_forwarder_->OutputBestMove(&bestmove_info);
+  }
+  return true;
 }
 
 void Engine::EnsureReady() { isready_seen_ = true; }
 
-void Engine::Wait() { search_->WaitSearch(); }
+void Engine::Wait() {
+  if (!solved_) {
+    search_->WaitSearch();
+    return;
+  }
+  std::unique_lock<std::mutex> lock(solved_mutex_);
+  solved_cv_.wait(lock, [&] { return !solved_bestmove_; });
+}
 
-void Engine::Stop() { search_->StopSearch(); }
+void Engine::Stop() {
+  if (!solved_) {
+    search_->StopSearch();
+    return;
+  }
+  std::optional<BestMoveInfo> bestmove;
+  {
+    std::lock_guard<std::mutex> lock(solved_mutex_);
+    bestmove.swap(solved_bestmove_);
+  }
+  if (bestmove) uci_forwarder_->OutputBestMove(&*bestmove);
+  solved_cv_.notify_all();
+}
 
 void Engine::PonderHit() {
   if (!last_go_params_ || !last_go_params_->ponder) return;
   EnsureSearchStopped();
   search_->StartClock();
   last_go_params_->ponder = false;
-  InitializeSearchPosition(/*ponder=*/false);
-  search_->StartSearch(*last_go_params_);
+  StartSearch();
 }
 
 void Engine::RegisterUciResponder(UciResponder* responder) {

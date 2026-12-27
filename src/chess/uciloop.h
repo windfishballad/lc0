@@ -52,6 +52,8 @@ struct GoParams {
   bool infinite = false;
   std::vector<std::string> searchmoves = {};
   bool ponder = false;
+  // Reset mobility komi, in quarters of G. 0 if there is none.
+  int komi = 0;
 };
 
 class StringUciResponder : public UciResponder {
