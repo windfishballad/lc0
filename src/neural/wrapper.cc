@@ -31,6 +31,7 @@
 #include <numeric>
 
 #include "neural/encoder.h"
+#include "neural/loader.h"
 #include "neural/shared_params.h"
 #include "rmob/accrual.h"
 #include "utils/atomic_vector.h"
@@ -84,6 +85,7 @@ void NetworkComputationRequest::ProcessResult(
   if (result.d) *result.d = computation.GetDVal(sample);
   if (result.e) *result.e = computation.GetEVal(sample);
   if (result.m) *result.m = computation.GetMVal(sample);
+  if (result.g) *result.g = computation.GetGVal(sample);
   if (!result.p.empty()) {
     SoftmaxPolicy(result.p, computation, sample,
                   std::span<uint16_t>(nn_indices.get(), result.p.size()),
@@ -92,16 +94,6 @@ void NetworkComputationRequest::ProcessResult(
 }
 
 namespace {
-
-// This plane is all zeros in the other networks. The trainer uses it as well.
-constexpr int kAccrualPlane = kAuxPlaneBase + 6;
-
-bool HasAccrualInput(const std::optional<WeightsFile>& weights) {
-  // They are the networks with a score head, see ValueHead::HasScores().
-  return weights && weights->weights().has_value_heads() &&
-         weights->weights().value_heads().winner().ip_val_cat_b().params()
-                 .size() == rmob::kScoreClasses * sizeof(uint16_t);
-}
 
 class NetworkAsBackend : public Backend {
  public:
@@ -238,7 +230,7 @@ std::unique_ptr<Backend> NetworkAsBackendFactory::Create(
   std::string net_path =
       options.Get<std::string>(SharedBackendParams::kWeightsId);
   std::optional<WeightsFile> weights = LoadWeights(net_path);
-  const bool has_accrual_input = HasAccrualInput(weights);
+  const bool has_accrual_input = weights && HasScoreHead(weights->weights());
   std::unique_ptr<Network> network =
       factory_(std::move(weights), network_options);
   network_options.CheckAllOptionsRead(name_);

@@ -64,6 +64,31 @@ const OptionId SharedBackendParams::kNNCacheSizeId{
     "nncache", "NNCacheSize",
     "Number of positions to store in a memory cache. A large cache can speed "
     "up searching, but takes memory."};
+const OptionId SharedBackendParams::kRmobWeightsId{
+    "rmob-weights", "RmobWeightsFile",
+    "Weights of a second network, trained for reset mobility. Its policy and "
+    "its value are blended with those of the main network. Empty: only the "
+    "main network."};
+const OptionId SharedBackendParams::kRmobBackendId{
+    "rmob-backend", "RmobBackend",
+    "Backend of the reset mobility network. Empty: the same as the main one."};
+const OptionId SharedBackendParams::kRmobBackendOptionsId{
+    "rmob-backend-opts", "RmobBackendOptions",
+    "Parameters of the backend of the reset mobility network."};
+const OptionId SharedBackendParams::kRmobPolicyWeightId{
+    "rmob-policy-weight", "RmobPolicyWeight",
+    "Share of the reset mobility network in the policy."};
+const OptionId SharedBackendParams::kRmobPolicySoftmaxTemp{
+    "rmob-policy-softmax-temp", "RmobPolicyTemperature",
+    "Policy softmax temperature of the reset mobility network."};
+const OptionId SharedBackendParams::kRmobValueWeightId{
+    "rmob-value-weight", "RmobValueWeight",
+    "Share of the value of the reset mobility network in the value."};
+const OptionId SharedBackendParams::kRmobDrawWeightId{
+    "rmob-draw-weight", "RmobDrawWeight",
+    "The rest of the value is W - L of the main network, plus its D times what "
+    "the reset mobility network expects from games without a mate, times this. "
+    "0 counts all of them as plain draws."};
 
 void SharedBackendParams::Populate(OptionsParser* options) {
   options->Add<FloatOption>(kPolicySoftmaxTemp, 0.1f, 10.0f) = 1.359f;
@@ -81,6 +106,13 @@ void SharedBackendParams::Populate(OptionsParser* options) {
   options->Add<StringOption>(SharedBackendParams::kBackendOptionsId);
   options->Add<IntOption>(SharedBackendParams::kNNCacheSizeId, 0, 999999999) =
       2000000;
+  options->Add<StringOption>(kRmobWeightsId);
+  options->Add<StringOption>(kRmobBackendId);
+  options->Add<StringOption>(kRmobBackendOptionsId);
+  options->Add<FloatOption>(kRmobPolicyWeightId, 0.0f, 1.0f) = 0.25f;
+  options->Add<FloatOption>(kRmobPolicySoftmaxTemp, 0.1f, 10.0f) = 1.359f;
+  options->Add<FloatOption>(kRmobValueWeightId, 0.0f, 1.0f) = 0.25f;
+  options->Add<FloatOption>(kRmobDrawWeightId, 0.0f, 2.0f) = 1.0f;
 }
 
 }  // namespace lczero

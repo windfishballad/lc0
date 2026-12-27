@@ -101,6 +101,10 @@ class BlasComputation : public NetworkComputation {
     }
   }
 
+  float GetGVal(int sample) const override {
+    return g_values_.empty() ? 0.0f : g_values_[sample];
+  }
+
   float GetMVal(int sample) const override {
     if (moves_left_) {
       return m_values_[sample];
@@ -136,6 +140,7 @@ class BlasComputation : public NetworkComputation {
   std::vector<InputPlanes> planes_;
   std::vector<std::vector<float>> policies_;
   std::vector<float> q_values_;
+  std::vector<float> g_values_;  // See EvalResultPtr::g.
   std::vector<float> m_values_;
   bool wdl_;
   bool moves_left_;
@@ -756,6 +761,7 @@ void BlasComputation<use_eigen>::ComputeBlocking() {
         if (outputs == rmob::kScoreClasses) {
           float w, d, l;
           rmob::ScoresToWDL(wdl_softmax.data(), &w, &d, &l);
+          g_values_.push_back(rmob::ValueWithoutMate(wdl_softmax.data()));
           wdl_softmax = {w, d, l};
         }
 

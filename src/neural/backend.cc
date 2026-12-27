@@ -90,6 +90,21 @@ uint64_t Backend::ConfigurationHash(const OptionsDict& options) const {
                            SharedBackendParams::kPolicySoftmaxTemp)));
   hash = HashCat(hash, std::hash<std::string>{}(options.Get<std::string>(
                            SharedBackendParams::kHistoryFill)));
+  if (options.Get<std::string>(SharedBackendParams::kRmobWeightsId).empty()) {
+    return hash;
+  }
+  for (const OptionId* id : {&SharedBackendParams::kRmobWeightsId,
+                         &SharedBackendParams::kRmobBackendId,
+                         &SharedBackendParams::kRmobBackendOptionsId}) {
+    hash =
+        HashCat(hash, std::hash<std::string>{}(options.Get<std::string>(*id)));
+  }
+  for (const OptionId* id : {&SharedBackendParams::kRmobPolicyWeightId,
+                         &SharedBackendParams::kRmobPolicySoftmaxTemp,
+                         &SharedBackendParams::kRmobValueWeightId,
+                         &SharedBackendParams::kRmobDrawWeightId}) {
+    hash = HashCat(hash, std::hash<float>{}(options.Get<float>(*id)));
+  }
   return hash;
 }
 

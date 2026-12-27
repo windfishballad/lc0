@@ -63,6 +63,9 @@ struct EvalResultPtr {
   float* m = nullptr;
   float* e = nullptr;
   std::span<float> p = {};
+  // What a game without a mate is worth on average, between -1/2 and 1/2. Only
+  // networks with a score head know it, it's 0 for the others.
+  float* g = nullptr;
 };
 
 struct EvalResult {
@@ -136,7 +139,8 @@ class Backend {
   }
 
  private:
-  // Gets a hash of the backend configuration, to help detect changes.
+  // Gets a hash of the backend configuration, to help detect changes. The
+  // options of the blend (see blend.h) count for all backends.
   virtual uint64_t ConfigurationHash(const OptionsDict&) const;
 
   uint64_t current_config_hash_;

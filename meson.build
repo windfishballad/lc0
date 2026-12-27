@@ -155,6 +155,7 @@ common_files += [
   'src/chess/uciloop.cc',
   'src/neural/backend.cc',
   'src/neural/batchsplit.cc',
+  'src/neural/blend.cc',
   'src/neural/decoder.cc',
   'src/neural/encoder.cc',
   'src/neural/factory.cc',
@@ -1241,6 +1242,12 @@ if get_option('gtest')
     include_directories: includes, link_with: lc0_lib,
     dependencies: [gtest] + deps
   ), args: '--gtest_output=xml:encoder.xml', timeout: 90)
+
+  test('BlendTest',
+    executable('blend_test', 'src/neural/blend_test.cc', pb_files,
+    include_directories: includes, link_with: lc0_lib,
+    dependencies: [gtest] + deps
+  ), args: '--gtest_output=xml:blend.xml', timeout: 90)
 
   test('EngineTest',
     executable('engine_test', 'src/engine_test.cc', 'src/engine.cc',

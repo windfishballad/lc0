@@ -193,6 +193,11 @@ class CudaNetworkComputation final : public NetworkComputation {
     return 0.0f;
   }
 
+  float GetGVal(int sample) const override {
+    const auto& values = inputs_outputs_->value_without_mate_;
+    return values ? values[sample] : 0.0f;
+  }
+
   float GetPVal(int sample, int move_id) const override {
     return FromType(
         inputs_outputs_->op_policy_mem_[sample * kNumOutputPolicy + move_id]);
@@ -1137,6 +1142,7 @@ class CudaNetwork : public Network {
           rmob::ScoresToWDL(scores, &w, &d, &l);
           wdl[2 * i + 0] = w - l;
           wdl[2 * i + 1] = d;
+          io->value_without_mate_[i] = rmob::ValueWithoutMate(scores);
           continue;
         }
         float w = FromType(io->op_value_mem_[3 * i + 0]);

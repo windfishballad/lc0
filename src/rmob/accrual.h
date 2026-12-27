@@ -95,6 +95,21 @@ void ScoresToWDL(const T* probabilities, float* w, float* d, float* l) {
   *d = total - *w - *l;
 }
 
+// What the scores are worth on average in the games without a mate.
+template <typename T>
+float ValueWithoutMate(const T* probabilities) {
+  float total = probabilities[kNoScoreClass];
+  float sum = 0.0f;
+  float value = 0.5f;
+  for (int i = 1; i < kNoScoreClass; ++i, value *= 0.5f) {
+    const float ours = probabilities[i];
+    const float theirs = probabilities[kScoreClasses - 1 - i];
+    sum += value * (ours - theirs);
+    total += ours + theirs;
+  }
+  return total > 1e-6f ? sum / total : 0.0f;
+}
+
 // The accrual as an input of a network: 1 is a mate, 0 is G6 or nothing.
 constexpr float AccrualInput(int accrual) {
   const int c = ScoreClass(accrual);

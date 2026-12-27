@@ -29,6 +29,7 @@
 
 #include <cstddef>
 
+#include "neural/loader.h"
 #include "utils/exception.h"
 
 namespace lczero {
@@ -118,14 +119,19 @@ void MarkPolicyHead(pblczero::Weights* weights) {
   policy->mutable_ip4_pol_w();
 }
 
-void MarkValueHead(pblczero::Weights* weights) {
+void MarkValueHead(pblczero::Weights* weights, bool scores) {
   auto* value = weights->mutable_value_heads()->mutable_winner();
   value->mutable_ip_val_w();
   value->mutable_ip_val_b();
   value->mutable_ip1_val_w();
   value->mutable_ip1_val_b();
-  value->mutable_ip2_val_w();
-  value->mutable_ip2_val_b();
+  if (scores) {
+    value->mutable_ip_val_cat_w();
+    value->mutable_ip_val_cat_b();
+  } else {
+    value->mutable_ip2_val_w();
+    value->mutable_ip2_val_b();
+  }
 }
 
 void MarkMovesLeftHead(pblczero::Weights* weights) {
@@ -167,7 +173,7 @@ pblczero::Net BuildNetworkFingerprint(const pblczero::Net& network) {
   target_weights->mutable_smolgen_w();
   MarkMovesLeftHead(target_weights);
   MarkPolicyHead(target_weights);
-  MarkValueHead(target_weights);
+  MarkValueHead(target_weights, HasScoreHead(source_weights));
 
   for (std::size_t i = 0; i < source_weights.encoder().size(); ++i) {
     MarkEncoder(target_weights->add_encoder());

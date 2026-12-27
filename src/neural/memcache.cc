@@ -111,6 +111,11 @@ void CachedValueToEvalResult(const CachedValue& cv, const EvalResultPtr& ptr) {
 }
 
 class MemCache : public CachingBackend {
+  static bool HasRmobNet(const OptionsDict& options) {
+    return !options.Get<std::string>(SharedBackendParams::kRmobWeightsId)
+                .empty();
+  }
+
  public:
   MemCache(std::unique_ptr<Backend> wrapped, const OptionsDict& options,
            float max_out_of_order_evals_factor, size_t threads)
@@ -121,7 +126,8 @@ class MemCache : public CachingBackend {
         max_batch_size_(wrapped_backend_->GetAttributes().maximum_batch_size *
                         (1.0f + max_out_of_order_evals_factor)),
         has_accrual_input_(
-            wrapped_backend_->GetAttributes().has_accrual_input) {}
+            wrapped_backend_->GetAttributes().has_accrual_input),
+        has_rmob_net_(HasRmobNet(options)) {}
 
   BackendAttributes GetAttributes() const override {
     return wrapped_backend_->GetAttributes();
@@ -133,13 +139,12 @@ class MemCache : public CachingBackend {
 
   UpdateConfigurationResult UpdateConfiguration(
       const OptionsDict& options) override {
+    // Whether there is a second network is not known to the main backend.
+    if (has_rmob_net_ != HasRmobNet(options)) return Backend::NEED_RESTART;
+    // The update changes the configuration of the wrapped backend.
+    const bool same = wrapped_backend_->IsSameConfiguration(options);
     auto ret = wrapped_backend_->UpdateConfiguration(options);
-    if (ret == Backend::UPDATE_OK) {
-      // Check if we need to clear the cache.
-      if (!wrapped_backend_->IsSameConfiguration(options)) {
-        cache_.Clear();
-      }
-    }
+    if (ret == Backend::UPDATE_OK && !same) cache_.Clear();
     return ret;
   }
 
@@ -158,6 +163,7 @@ class MemCache : public CachingBackend {
   HashKeyedCache<CachedValue> cache_;
   const size_t max_batch_size_;
   const bool has_accrual_input_;
+  const bool has_rmob_net_;
   friend class MemCacheComputation;
 };
 

@@ -53,6 +53,7 @@ struct WeightsToOnnxConverterOptions {
   bool alt_selu = false;       // Use discrete "Selu" implementation.
   bool no_shape = false;       // Avoid use of "Shape" operator.
   bool no_wdl_softmax = false; // Skip wdl softmax.
+  bool score_logits = false;   // Output the scores instead of the WDL.
   std::string policy_head = "vanilla";
   std::string value_head = "winner";
   std::string error_head = "st";

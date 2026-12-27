@@ -32,6 +32,7 @@
 
 #include "cuda_common.h"
 #include "neural/network.h"
+#include "rmob/accrual.h"
 #include "utils/bit.h"
 
 namespace lczero {
@@ -117,6 +118,9 @@ struct InputsOutputs {
         maxBatchSize * value_outputs * sizeof(op_value_mem_gpu_[0])));
     if (value_outputs > 1 && sizeof(DataType) != sizeof(float)) {
       wdl_cpu_softmax_ = std::make_unique<float[]>(maxBatchSize * 2);
+    }
+    if (value_outputs == rmob::kScoreClasses) {
+      value_without_mate_ = std::make_unique<float[]>(maxBatchSize);
     }
     ReportCUDAErrors(
         cudaEventCreateWithFlags(&upload_done_event_, cudaEventDisableTiming));
@@ -244,6 +248,8 @@ struct InputsOutputs {
   DataType* op_value_err_mem_gpu_ = nullptr;
 
   std::unique_ptr<float[]> wdl_cpu_softmax_;
+  // For the networks with a score head, see EvalResultPtr::g.
+  std::unique_ptr<float[]> value_without_mate_;
 
   // memory needed to run the network owned by InputsOutputs when multi_stream
   // is enabled

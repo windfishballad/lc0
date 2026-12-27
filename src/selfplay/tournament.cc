@@ -176,6 +176,7 @@ void SelfPlayTournament::PopulateOptions(OptionsParser* options) {
   defaults->Set<float>(classic::SearchParams::kCpuctId, 1.2f);
   defaults->Set<float>(classic::SearchParams::kCpuctFactorId, 0.0f);
   defaults->Set<float>(SharedBackendParams::kPolicySoftmaxTemp, 1.0f);
+  defaults->Set<float>(SharedBackendParams::kRmobPolicySoftmaxTemp, 1.0f);
   defaults->Set<int>(classic::SearchParams::kMaxCollisionVisitsId, 1);
   defaults->Set<int>(classic::SearchParams::kMaxCollisionEventsId, 1);
   defaults->Set<int>(classic::SearchParams::kCacheHistoryLengthId, 7);
