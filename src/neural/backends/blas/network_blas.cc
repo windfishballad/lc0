@@ -33,6 +33,7 @@
 #include "neural/network_legacy.h"
 #include "neural/tables/attention_policy_map.h"
 #include "neural/tables/policy_map.h"
+#include "rmob/accrual.h"
 
 #ifdef USE_DNNL
 #include <omp.h>
@@ -741,16 +742,22 @@ void BlasComputation<use_eigen>::ComputeBlocking() {
 
     // Now get the score
     if (wdl_) {
-      std::vector<float> wdl(3 * batch_size);
+      const size_t outputs = value_head.ip2_val_b.size();
+      std::vector<float> wdl(outputs * batch_size);
       FullyConnectedLayer<use_eigen>::Forward1D(
-          batch_size, num_value_channels, 3, buffer3.data(),
+          batch_size, num_value_channels, outputs, buffer3.data(),
           value_head.ip2_val_w.data(), value_head.ip2_val_b.data(),
           ACTIVATION_NONE,  // Activation Off
           wdl.data());
 
       for (size_t j = 0; j < batch_size; j++) {
-        std::vector<float> wdl_softmax(3);
-        SoftmaxActivation(3, &wdl[j * 3], wdl_softmax.data());
+        std::vector<float> wdl_softmax(outputs);
+        SoftmaxActivation(outputs, &wdl[j * outputs], wdl_softmax.data());
+        if (outputs == rmob::kScoreClasses) {
+          float w, d, l;
+          rmob::ScoresToWDL(wdl_softmax.data(), &w, &d, &l);
+          wdl_softmax = {w, d, l};
+        }
 
         q_values_.emplace_back(wdl_softmax[0]);
         q_values_.emplace_back(wdl_softmax[1]);
@@ -1055,6 +1062,11 @@ BlasNetwork<use_eigen>::BlasNetwork(const WeightsFile& file,
   if (weights_.value_heads.count(value_head_) == 0) {
     throw Exception("The value head you specified '" + value_head_ +
                     "' does not exist in this net.");
+  }
+  auto& main_value_head = weights_.value_heads.at(value_head_);
+  if (options.GetOrDefault<bool>("score_head", true) && wdl_ &&
+      main_value_head.HasScores()) {
+    main_value_head.UseScores();
   }
 
   if (conv_policy_) {

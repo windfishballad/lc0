@@ -74,10 +74,14 @@ class SelfPlayGame {
 
   // Populate command line options that it uses.
   static void PopulateUciParams(OptionsParser* options);
+  static bool CanResign(const OptionsDict& options);
 
-  // Starts the game and blocks until the game is finished.
+  // Starts the game and blocks until the game is finished. With reset mobility
+  // the game stops when the tablebases know its score, unless
+  // @rmob_playthrough is set: the rest is then played with their moves.
   void Play(int white_threads, int black_threads, bool training,
-            SyzygyTablebase* syzygy_tb, bool enable_resign = true);
+            SyzygyTablebase* syzygy_tb, bool enable_resign = true,
+            bool rmob_playthrough = false);
   // Aborts the game currently played, doesn't matter if it's synchronous or
   // not.
   void Abort();
@@ -88,7 +92,11 @@ class SelfPlayGame {
   // Writes training data to a file.
   void WriteTrainingData(TrainingDataWriter* writer) const;
 
+  // With reset mobility everything but a mate is a draw, see GetRmobScore().
   GameResult GetGameResult() const { return game_result_; }
+  // Reset mobility score of a finished game for White, nothing without reset
+  // mobility.
+  std::optional<int> GetRmobScore() const { return rmob_score_; }
   // Whether the game was stopped at the ply limit. Its result stays UNDECIDED,
   // unlike an aborted game it is still reported and its training data written.
   bool MaxGameLengthExceeded() const {
@@ -102,6 +110,12 @@ class SelfPlayGame {
   uint64_t nodes_total_ = 0;
 
  private:
+  // Ends the game with a reset mobility score for the side to move.
+  void SetRmobScore(int score);
+  // Plays the moves of the reset mobility tablebases until the score of the
+  // game is secured. Returns false if they don't have the position.
+  bool PlayRmobTablebases(bool training, bool playthrough);
+
   // options_[0] is for white player, [1] for black.
   PlayerOptions options_[2];
   // Node tree for player1 and player2. If the tree is shared between players,
@@ -116,6 +130,9 @@ class SelfPlayGame {
   bool abort_ = false;
   GameResult game_result_ = GameResult::UNDECIDED;
   bool adjudicated_ = false;
+  std::optional<int> rmob_score_;
+  // Plies between the last move and the moment when the score is secured.
+  int rmob_plies_after_end_ = 0;
   // Track minimum eval for each player so that GetWorstEvalForWinnerOrDraw()
   // can be calculated after end of game.
   float min_eval_[2] = {1.0f, 1.0f};

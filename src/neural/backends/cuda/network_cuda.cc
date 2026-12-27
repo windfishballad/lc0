@@ -40,6 +40,7 @@
 #include "neural/network_legacy.h"
 #include "neural/tables/attention_policy_map.h"
 #include "neural/tables/policy_map.h"
+#include "rmob/accrual.h"
 #include "utils/exception.h"
 #include "utils/fp16_utils.h"
 #include "utils/trace.h"
@@ -639,10 +640,14 @@ class CudaNetwork : public Network {
 
     // Value heads.
     {
-      const MultiHeadWeights::ValueHead& head =
-          weights.value_heads.at(value_head);
+      MultiHeadWeights::ValueHead head = weights.value_heads.at(value_head);
       wdl_ = file.format().network_format().value() ==
              pblczero::NetworkFormat::VALUE_WDL;
+      if (options.GetOrDefault<bool>("score_head", true) && wdl_ &&
+          head.HasScores()) {
+        head.UseScores();
+      }
+      value_outputs_ = head.ip2_val_b.size();
       BaseLayer<DataType>* lastlayer = attn_body_ ? encoder_last_ : resi_last_;
       auto value_main = std::make_unique<ValueHead<DataType>>(
           lastlayer, head, scratch_mem_, attn_body_, wdl_, false, act,
@@ -1028,7 +1033,7 @@ class CudaNetwork : public Network {
         cudaStreamWaitEvent(download_stream, io->value_done_event_, 0));
     ReportCUDAErrors(cudaMemcpyAsync(
         io->op_value_mem_, io->op_value_mem_gpu_,
-        sizeof(io->op_value_mem_[0]) * (wdl_ ? 3 : 1) * batchSize,
+        sizeof(io->op_value_mem_[0]) * value_outputs_ * batchSize,
         cudaMemcpyDeviceToHost, download_stream));
 
     if (wdl_) {
@@ -1117,6 +1122,23 @@ class CudaNetwork : public Network {
         float* wdl = sizeof(io->op_value_mem_[0]) == sizeof(float)
                          ? (float*)io->op_value_mem_
                          : io->wdl_cpu_softmax_.get();
+        if (value_outputs_ == rmob::kScoreClasses) {
+          float scores[rmob::kScoreClasses];
+          for (int j = 0; j < rmob::kScoreClasses; ++j) {
+            scores[j] =
+                FromType(io->op_value_mem_[rmob::kScoreClasses * i + j]);
+          }
+          const float max = *std::max_element(std::begin(scores),
+                                              std::end(scores));
+          float sum = 0.0f;
+          for (float& score : scores) sum += score = std::exp(score - max);
+          for (float& score : scores) score /= sum;
+          float w, d, l;
+          rmob::ScoresToWDL(scores, &w, &d, &l);
+          wdl[2 * i + 0] = w - l;
+          wdl[2 * i + 1] = d;
+          continue;
+        }
         float w = FromType(io->op_value_mem_[3 * i + 0]);
         float d = FromType(io->op_value_mem_[3 * i + 1]);
         float l = FromType(io->op_value_mem_[3 * i + 2]);
@@ -1191,7 +1213,8 @@ class CudaNetwork : public Network {
     if (free_inputs_outputs_.empty()) {
       constexpr bool is_fp16 = std::is_same<half, DataType>::value;
       return std::make_unique<InputsOutputs<DataType>>(
-          max_batch_size_, wdl_, wdl_err_, moves_left_, tensor_mem_size_,
+          max_batch_size_, value_outputs_, wdl_err_, moves_left_,
+          tensor_mem_size_,
           scratch_size_,
           !has_tensor_cores_ && is_fp16);
     } else {
@@ -1211,7 +1234,7 @@ class CudaNetwork : public Network {
   // This function invokes constructor just to please complier and silence
   // warning. Is never called (but compiler thinks that it could).
   void UglyFunctionToSilenceNvccWarning() {
-    InputsOutputs<DataType> io(0, false, false, false);
+    InputsOutputs<DataType> io(0, 1, false, false);
   }
 
  private:
@@ -1224,6 +1247,8 @@ class CudaNetwork : public Network {
   int preferred_batch_size_;
   bool enable_graph_capture_;
   bool wdl_;
+  // 3 for a WDL, 1 for a Q, or one for each reset mobility score.
+  int value_outputs_;
   bool wdl_err_ = false;
   bool moves_left_;
   bool use_res_block_winograd_fuse_opt_;  // fuse operations inside the residual

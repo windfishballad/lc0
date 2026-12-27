@@ -31,6 +31,7 @@
 #include "utils/atomic.h"
 #include "utils/atomic_vector.h"
 #include "utils/cache.h"
+#include "utils/hashcat.h"
 
 namespace lczero {
 namespace {
@@ -38,8 +39,11 @@ namespace {
 // TODO For now it uses the hash of the current position, ignoring repetitions
 // and history. We'll likely need to have configurable hash function that we'll
 // also reuse as a tree hash key.
-uint64_t ComputeEvalPositionHash(const EvalPosition& pos) {
-  return pos.pos.back().Hash();
+uint64_t ComputeEvalPositionHash(const EvalPosition& pos,
+                                 bool has_accrual_input) {
+  const uint64_t hash = pos.pos.back().Hash();
+  const int accrual = has_accrual_input ? pos.pos.back().GetAccrual() : 0;
+  return accrual == 0 ? hash : HashCat(hash, accrual);
 }
 
 struct CachedValue {
@@ -115,7 +119,9 @@ class MemCache : public CachingBackend {
                    cache_.GetItemStructSize() / cache_.GetItemsInStructure(),
                threads),
         max_batch_size_(wrapped_backend_->GetAttributes().maximum_batch_size *
-                        (1.0f + max_out_of_order_evals_factor)) {}
+                        (1.0f + max_out_of_order_evals_factor)),
+        has_accrual_input_(
+            wrapped_backend_->GetAttributes().has_accrual_input) {}
 
   BackendAttributes GetAttributes() const override {
     return wrapped_backend_->GetAttributes();
@@ -151,6 +157,7 @@ class MemCache : public CachingBackend {
   std::unique_ptr<Backend> wrapped_backend_;
   HashKeyedCache<CachedValue> cache_;
   const size_t max_batch_size_;
+  const bool has_accrual_input_;
   friend class MemCacheComputation;
 };
 
@@ -167,7 +174,8 @@ class MemCacheComputation : public BackendComputation {
   virtual AddInputResult AddInput(const EvalPosition& pos,
                                   EvalResultPtr result) override {
     assert(pos.legal_moves.size() == result.p.size() || result.p.empty());
-    const uint64_t hash = ComputeEvalPositionHash(pos);
+    const uint64_t hash =
+        ComputeEvalPositionHash(pos, memcache_->has_accrual_input_);
     bool to_be_queued = false;
     EvalResultPtr result_ptr;
     std::unique_ptr<CachedValue> value;
@@ -288,7 +296,7 @@ std::unique_ptr<BackendComputation> MemCache::CreateComputation() {
 }
 std::optional<EvalResult> MemCache::GetCachedEvaluation(
     const EvalPosition& pos) {
-  const uint64_t hash = ComputeEvalPositionHash(pos);
+  const uint64_t hash = ComputeEvalPositionHash(pos, has_accrual_input_);
   auto* cached = cache_.LookupAndPin(hash);
   if (!cached ||
       cached->state.load(std::memory_order_acquire) != CachedValue::READY ||

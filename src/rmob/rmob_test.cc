@@ -31,7 +31,9 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <optional>
 #include <random>
+#include <vector>
 
 #include "syzygy/syzygy.h"
 
@@ -99,6 +101,58 @@ TEST(Rmob, AccrualInRandomGames) {
     EXPECT_GT(seen[2 * count + 1], 0) << count;
   }
   rmob::g_tracked_mobility = 0;
+}
+
+TEST(Rmob, ScoreClasses) {
+  EXPECT_EQ(rmob::ScoreClass(rmob::kScoreMate), 0);
+  EXPECT_EQ(rmob::ScoreClass(rmob::kScoreStalemate), 1);
+  EXPECT_EQ(rmob::ScoreClass(rmob::kScoreMate - 11), 11);  // G5.5
+  EXPECT_EQ(rmob::ScoreClass(rmob::kScoreMate - 12), rmob::kNoScoreClass);
+  EXPECT_EQ(rmob::ScoreClass(1), rmob::kNoScoreClass);
+  EXPECT_EQ(rmob::ScoreClass(0), rmob::kNoScoreClass);
+  EXPECT_EQ(rmob::ScoreClass(-rmob::kScoreMate + 12), rmob::kNoScoreClass);
+  EXPECT_EQ(rmob::ScoreClass(-rmob::kScoreMate + 11), 13);
+  EXPECT_EQ(rmob::ScoreClass(-rmob::kScoreMate), 24);
+  EXPECT_EQ(rmob::AccrualInput(0), 0.0f);
+  EXPECT_EQ(rmob::AccrualInput(rmob::kScoreMate - 11), 1.0f / 12);
+  EXPECT_EQ(rmob::AccrualInput(-rmob::kScoreStalemate), -11.0f / 12);
+  // Each class alone has the value of its score.
+  for (int score = -rmob::kScoreMate; score <= rmob::kScoreMate; ++score) {
+    const int c = rmob::ScoreClass(score);
+    float p[rmob::kScoreClasses] = {};
+    p[c] = 1.0f;
+    float w, d, l;
+    rmob::ScoresToWDL(p, &w, &d, &l);
+    const float wl = c == rmob::kNoScoreClass ? 0.0f : rmob::ScoreOutcome(score, false).wl;
+    EXPECT_FLOAT_EQ(w - l, wl) << score;
+    EXPECT_FLOAT_EQ(d, 1.0f - std::abs(wl)) << score;
+  }
+}
+
+TEST_F(RmobTablebaseTest, FinalScore) {
+  auto score = [](const char* fen, std::vector<const char*> moves = {}) {
+    PositionHistory history;
+    history.Reset(Position::FromFen(fen));
+    for (const char* move : moves) {
+      history.Append(history.Last().GetBoard().ParseMove(move));
+    }
+    return rmob::FinalScore(history);
+  };
+  EXPECT_EQ(score("k7/1Q6/1K6/8/8/8/8/8 b - - 0 1"), -rmob::kScoreMate);
+  EXPECT_EQ(score("k7/2Q5/1K6/8/8/8/8/8 b - - 0 1"), -rmob::kScoreStalemate);
+  // Lone kings go on.
+  EXPECT_EQ(score("k7/8/1K6/8/8/8/8/8 b - - 0 1"), std::nullopt);
+  // No 50-move rule with 5 pieces.
+  EXPECT_EQ(score("k7/8/1K6/8/8/8/8/8 b - - 120 90"), std::nullopt);
+  EXPECT_NE(score("k7/pppp4/8/8/8/8/PPPP4/K7 b - - 100 90"), std::nullopt);
+  EXPECT_EQ(score("k7/pppp4/8/8/8/8/PPPP4/K7 b - - 99 90"), std::nullopt);
+  // The black king only has one move in the corner and is not in check, so
+  // White has secured G1.5 when the position is repeated twice.
+  const char* corner = "k7/8/1K6/8/8/8/8/8 b - - 0 1";
+  EXPECT_EQ(score(corner, {"a8b8", "b6a6", "b8a8", "a6b6"}), std::nullopt);
+  EXPECT_EQ(score(corner, {"a8b8", "b6a6", "b8a8", "a6b6", "a8b8", "b6a6",
+                           "b8a8", "a6b6"}),
+            -rmob::kScoreMate + 3);
 }
 
 TEST(Rmob, ParseKomi) {

@@ -52,6 +52,7 @@ BackendAttributes& BackendAttributes::operator+=(
   has_wdl = has_wdl && other.has_wdl;
   runs_on_cpu = runs_on_cpu && other.runs_on_cpu;
   concurrent_add_input = concurrent_add_input && other.concurrent_add_input;
+  has_accrual_input = has_accrual_input || other.has_accrual_input;
   suggested_num_search_threads = std::max(suggested_num_search_threads,
                                           other.suggested_num_search_threads);
   recommended_batch_size += other.recommended_batch_size;

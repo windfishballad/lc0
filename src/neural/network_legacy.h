@@ -216,6 +216,15 @@ struct MultiHeadWeights : public BaseWeights {
     Vec ip2_val_b;
     Vec ip_val_err_w;
     Vec ip_val_err_b;
+    Vec ip_val_cat_w;
+    Vec ip_val_cat_b;
+
+    // Whether this head predicts the probabilities of the reset mobility
+    // scores, see rmob/accrual.h. Such networks also have the accrual as an
+    // input.
+    bool HasScores() const;
+    // Replaces the WDL output by the one of the scores.
+    void UseScores();
   };
 
  private:

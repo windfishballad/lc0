@@ -45,6 +45,8 @@ struct BackendAttributes {
   bool has_wdl;
   bool runs_on_cpu;
   bool concurrent_add_input;
+  // The network has the reset mobility accrual as an input.
+  bool has_accrual_input = false;
   int suggested_num_search_threads;
   int recommended_batch_size;
   int maximum_batch_size;

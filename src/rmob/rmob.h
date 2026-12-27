@@ -28,6 +28,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -164,6 +165,11 @@ std::vector<RankedMove> RankRootMoves(const PositionHistory& history,
 // The accrual in the last position, including what the side to move concedes,
 // without any limit on the number of legal moves.
 int FullAccrual(const PositionHistory& history);
+
+// Reset mobility score of a finished game for the side to move, nothing if it
+// isn't finished. There is no draw by insufficient material, as the moves which
+// remain count.
+std::optional<int> FinalScore(const PositionHistory& history);
 
 // For instance G1.5, or -G0.5 if it is conceded by the side to move.
 std::string ScoreToString(int score);

@@ -41,6 +41,12 @@ struct V7TrainingData : V6TrainingData {
   float d_st;
   uint16_t opp_played_idx;
   uint16_t next_played_idx;
+  // With reset mobility, see rmob/accrual.h for the scores:
+  //  0: accrual for the side to move, before its move
+  //  1: score of the game for the side to move
+  //  2: 1 if these fields are used, 0 otherwise
+  //  3: 1 if the policy and the values come from the tablebases, 0 if they come
+  //     from a search
   float reserved[8];
 } PACKED_STRUCT;
 static_assert(sizeof(V7TrainingData) == 8396, "Wrong struct size");

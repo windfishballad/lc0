@@ -34,6 +34,7 @@
 #include "chess/pgn.h"
 #include "neural/memcache.h"
 #include "neural/shared_params.h"
+#include "rmob/rmob.h"
 #include "search/classic/search.h"
 #include "search/classic/stoppers/factory.h"
 #include "selfplay/game.h"
@@ -103,6 +104,20 @@ const OptionId kSyzygyTablebaseId{
     "List of Syzygy tablebase directories, list entries separated by system "
     "separator (\";\" for Windows, \":\" for Linux).",
     's'};
+const OptionId kRmobTablebaseId{
+    "rmob-paths", "RmobPath",
+    "List of reset mobility tablebase directories, list entries separated by "
+    "\":\". With these tables the games are played for reset mobility, and end "
+    "with the score of the tables when they have the position."};
+const OptionId kRmobProbeLimitId{
+    "rmob-probe-limit", "RmobProbeLimit",
+    "Largest number of pieces of the positions for which reset mobility "
+    "tablebases are used. There is no 50-move rule in these positions."};
+const OptionId kRmobPlaythroughId{
+    "rmob-playthrough", "RmobPlaythrough",
+    "The percentage of games which are played to the end with the moves of the "
+    "reset mobility tablebases, instead of stopping at the first position "
+    "which they have."};
 
 uint64_t GetOpeningSeed(const OptionsDict& options) {
   if (options.Exists<int>(kOpeningSeedId)) {
@@ -151,6 +166,9 @@ void SelfPlayTournament::PopulateOptions(OptionsParser* options) {
   options->Add<IntOption>(kOpeningSeedId, INT_MIN, INT_MAX);
 
   options->Add<StringOption>(kSyzygyTablebaseId);
+  options->Add<StringOption>(kRmobTablebaseId);
+  options->Add<IntOption>(kRmobProbeLimitId, 0, 6) = 6;
+  options->Add<FloatOption>(kRmobPlaythroughId, 0.0f, 100.0f) = 0.0f;
   SelfPlayGame::PopulateUciParams(options);
 
   auto defaults = options->GetMutableDefaultsOptions();
@@ -193,7 +211,8 @@ SelfPlayTournament::SelfPlayTournament(const OptionsDict& options,
       kValueGamesSize(options.Get<int>(kValueModeSizeId)),
       kTournamentResultsFile(
           options.Get<std::string>(kTournamentResultsFileId)),
-      kDiscardedStartChance(options.Get<float>(kDiscardedStartChanceId)) {
+      kDiscardedStartChance(options.Get<float>(kDiscardedStartChanceId)),
+      kRmobPlaythrough(options.Get<float>(kRmobPlaythroughId)) {
   multi_games_size_ = std::max(kPolicyGamesSize, kValueGamesSize);
   std::string book = options.Get<std::string>(kOpeningsFileId);
   if (!book.empty()) {
@@ -287,6 +306,30 @@ SelfPlayTournament::SelfPlayTournament(const OptionsDict& options,
     if (!syzygy_tb_->init(tb_paths)) {
       CERR << "Failed to load Syzygy tablebases!";
       syzygy_tb_ = nullptr;
+    }
+  }
+
+  const std::string rmob_paths = options.Get<std::string>(kRmobTablebaseId);
+  if (!rmob_paths.empty()) {
+    CERR << "Loading reset mobility tablebases from " << rmob_paths;
+    const int pieces = rmob::LoadTablebases(rmob_paths);
+    // The games would be played with other rules.
+    if (pieces == 0) {
+      throw Exception("Failed to load reset mobility tablebases!");
+    }
+    CERR << "Found reset mobility tablebases up to " << pieces << " pieces.";
+  }
+  rmob::Configure(options.Get<int>(kRmobProbeLimitId), /* komi */ 0);
+  if (rmob::IsActive()) {
+    if (multi_games_size_ > 0) {
+      throw Exception("Policy/Value games don't support reset mobility.");
+    }
+    for (const auto& player : player_options_) {
+      for (const auto& color : player) {
+        if (SelfPlayGame::CanResign(color)) {
+          throw Exception("Resigning is not supported with reset mobility.");
+        }
+      }
     }
   }
 }
@@ -407,11 +450,14 @@ void SelfPlayTournament::PlayOneGame(int game_number) {
   const bool enable_resign =
       Random::Get().GetFloat(100.0f) >= kResignPlaythrough;
 
+  const bool rmob_playthrough =
+      Random::Get().GetFloat(100.0f) < kRmobPlaythrough;
+
   // PLAY GAME!
   auto player1_threads = player_options_[0][color_idx[0]].Get<int>(kThreadsId);
   auto player2_threads = player_options_[1][color_idx[1]].Get<int>(kThreadsId);
   game.Play(player1_threads, player2_threads, kTraining, syzygy_tb,
-            enable_resign);
+            enable_resign, rmob_playthrough);
 
   // If game was aborted, it's still undecided. A game stopped at the ply limit
   // is undecided too, but it is reported without a result.
@@ -425,6 +471,7 @@ void SelfPlayTournament::PlayOneGame(int game_number) {
     game_info.initial_fen = opening.start_fen;
     game_info.moves = game.GetMoves();
     game_info.play_start_ply = game.GetStartPly();
+    game_info.rmob_score = game.GetRmobScore();
     if (!enable_resign && game_result != GameResult::UNDECIDED) {
       game_info.min_false_positive_threshold =
           game.GetWorstEvalForWinnerOrDraw();
@@ -447,6 +494,11 @@ void SelfPlayTournament::PlayOneGame(int game_number) {
                                                             : 2;
         if (player1_black) result = 2 - result;
         ++tournament_info_.results[result][player1_black ? 1 : 0];
+      }
+      if (const auto score = game.GetRmobScore()) {
+        const float wl = rmob::ScoreOutcome(*score, false).wl;
+        tournament_info_.rmob_points += 0.5 + 0.5 * (player1_black ? -wl : wl);
+        ++tournament_info_.rmob_games;
       }
       tournament_info_.move_count_ += game.move_count_;
       tournament_info_.nodes_total_ += game.nodes_total_;

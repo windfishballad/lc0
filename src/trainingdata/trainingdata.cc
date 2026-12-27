@@ -27,6 +27,13 @@
 
 #include "trainingdata/trainingdata.h"
 
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <limits>
+
+#include "trainingdata/trainingdata_v7.h"
+
 namespace lczero {
 
 namespace {
@@ -116,12 +123,9 @@ void V6TrainingDataArray::Write(TrainingDataWriter* writer, GameResult result,
   }
 }
 
-void V6TrainingDataArray::Add(
-    const classic::Node* node, const PositionHistory& history,
-    classic::Eval best_eval, classic::Eval played_eval, bool best_is_proven,
-    Move best_move, Move played_move, std::span<Move> legal_moves,
-    const std::optional<EvalResult>& nneval, float policy_softmax_temp) {
-  V6TrainingData result;
+V6TrainingData V6TrainingDataArray::MakeChunk(const PositionHistory& history,
+                                              int* transform_out) const {
+  V6TrainingData result = {};
   const auto& position = history.Last();
 
   // Set version.
@@ -129,7 +133,7 @@ void V6TrainingDataArray::Add(
   result.input_format = input_format_;
 
   // Populate planes.
-  int transform;
+  int& transform = *transform_out;
   InputPlanes planes = EncodePositionForNN(
       input_format_, history, 8, fill_empty_history_[position.IsBlackToMove()],
       &transform);
@@ -138,43 +142,9 @@ void V6TrainingDataArray::Add(
     plane = ReverseBitsInBytes(planes[plane_idx++].mask);
   }
 
-  // Populate probabilities.
-  auto total_n = node->GetChildrenVisits();
-  // Prevent garbage/invalid training data from being uploaded to server.
-  // It's possible to have N=0 when there is only one legal move in position
-  // (due to smart pruning).
-  if (total_n == 0 && node->GetNumEdges() != 1) {
-    throw Exception("Search generated invalid data!");
-  }
   // Set illegal moves to have -1 probability.
   std::fill(std::begin(result.probabilities), std::end(result.probabilities),
             -1);
-  // Set moves probabilities according to their relative amount of visits.
-  // Compute Kullback-Leibler divergence in nats (between policy and visits).
-  float kld_sum = 0;
-  float total = 0.0;
-  for (const auto& child : node->Edges()) {
-    const Move move = child.GetMove();
-    float fracv = total_n > 0 ? child.GetN() / static_cast<float>(total_n) : 1;
-    if (nneval) {
-      size_t move_idx =
-          std::find(legal_moves.begin(), legal_moves.end(), move) -
-          legal_moves.begin();
-      // Undo any softmax temperature in the cached data.
-      float P = std::pow(nneval->p[move_idx], policy_softmax_temp);
-      if (fracv > 0) {
-        kld_sum += fracv * std::log(fracv / P);
-      }
-      total += P;
-    }
-    result.probabilities[MoveToNNIndex(move, transform)] = fracv;
-  }
-  if (nneval) {
-    // Add small epsilon for backward compatibility with earlier value of 0.
-    auto epsilon = std::numeric_limits<float>::min();
-    kld_sum = std::max(kld_sum + std::log(total), 0.0f) + epsilon;
-  }
-  result.policy_kld = kld_sum;
 
   const auto& castlings = position.GetBoard().castlings();
   // Populate castlings.
@@ -212,12 +182,59 @@ void V6TrainingDataArray::Add(
     result.side_to_move_or_enpassant = position.IsBlackToMove() ? 1 : 0;
     result.invariance_info = 0;
   }
+  result.dummy = 0;
+  // There is no 50-move rule with the reset mobility tablebases.
+  result.rule50_count = std::min(position.GetRule50Ply(), 100);
+  return result;
+}
+
+void V6TrainingDataArray::Add(
+    const classic::Node* node, const PositionHistory& history,
+    classic::Eval best_eval, classic::Eval played_eval, bool best_is_proven,
+    Move best_move, Move played_move, std::span<Move> legal_moves,
+    const std::optional<EvalResult>& nneval, float policy_softmax_temp) {
+  const auto& position = history.Last();
+  int transform;
+  V6TrainingData result = MakeChunk(history, &transform);
+
+  // Populate probabilities.
+  auto total_n = node->GetChildrenVisits();
+  // Prevent garbage/invalid training data from being uploaded to server.
+  // It's possible to have N=0 when there is only one legal move in position
+  // (due to smart pruning).
+  if (total_n == 0 && node->GetNumEdges() != 1) {
+    throw Exception("Search generated invalid data!");
+  }
+  // Set moves probabilities according to their relative amount of visits.
+  // Compute Kullback-Leibler divergence in nats (between policy and visits).
+  float kld_sum = 0;
+  float total = 0.0;
+  for (const auto& child : node->Edges()) {
+    const Move move = child.GetMove();
+    float fracv = total_n > 0 ? child.GetN() / static_cast<float>(total_n) : 1;
+    if (nneval) {
+      size_t move_idx =
+          std::find(legal_moves.begin(), legal_moves.end(), move) -
+          legal_moves.begin();
+      // Undo any softmax temperature in the cached data.
+      float P = std::pow(nneval->p[move_idx], policy_softmax_temp);
+      if (fracv > 0) {
+        kld_sum += fracv * std::log(fracv / P);
+      }
+      total += P;
+    }
+    result.probabilities[MoveToNNIndex(move, transform)] = fracv;
+  }
+  if (nneval) {
+    // Add small epsilon for backward compatibility with earlier value of 0.
+    auto epsilon = std::numeric_limits<float>::min();
+    kld_sum = std::max(kld_sum + std::log(total), 0.0f) + epsilon;
+  }
+  result.policy_kld = kld_sum;
+
   if (best_is_proven) {
     result.invariance_info |= 1u << 3;  // Best node is proven best;
   }
-  result.dummy = 0;
-  result.rule50_count = position.GetRule50Ply();
-
   // Game result is undecided.
   result.result_q = 0;
   result.result_d = 1;
@@ -269,6 +286,95 @@ void V6TrainingDataArray::Add(
   // Unknown here - will be filled in once the full data has been collected.
   result.plies_left = 0;
   training_data_.push_back(result);
+  if (rmob::IsActive()) rmob_info_.push_back({position.GetAccrual(), false});
+}
+
+void V6TrainingDataArray::AddSolved(
+    const PositionHistory& history,
+    std::span<const rmob::RankedMove> ranked_moves, Move played_move) {
+  const auto& position = history.Last();
+  int transform;
+  V6TrainingData result = MakeChunk(history, &transform);
+
+  // All the moves which are as good as the best one get the same probability.
+  const rmob::RankedMove& best = ranked_moves.front();
+  auto is_best = [&](const rmob::RankedMove& move) {
+    return move.score == best.score && move.distance == best.distance;
+  };
+  const int best_count =
+      std::count_if(ranked_moves.begin(), ranked_moves.end(), is_best);
+  for (const auto& move : ranked_moves) {
+    result.probabilities[MoveToNNIndex(move.move, transform)] =
+        is_best(move) ? 1.0f / best_count : 0.0f;
+  }
+  result.best_idx = MoveToNNIndex(best.move, transform);
+  result.played_idx = MoveToNNIndex(played_move, transform);
+  result.invariance_info |= 1u << 3;  // Best node is proven best;
+  result.visits = 1;
+
+  const float wl =
+      rmob::ScoreOutcome(best.score, position.IsBlackToMove()).wl;
+  // The distance is in moves of the side which benefits from the outcome.
+  const float m = 2 * best.distance - (best.score > 0 ? 1 : 0);
+  result.root_q = result.best_q = result.played_q = wl;
+  result.root_d = result.best_d = result.played_d = 1.0f - std::abs(wl);
+  result.root_m = result.best_m = result.played_m = std::max(m, 0.0f);
+  result.orig_q = result.orig_d = result.orig_m =
+      std::numeric_limits<float>::quiet_NaN();
+  result.policy_kld = std::numeric_limits<float>::min();
+
+  training_data_.push_back(result);
+  rmob_info_.push_back({position.GetAccrual(), true});
+}
+
+void V6TrainingDataArray::WriteRmob(TrainingDataWriter* writer, int white_score,
+                                    int plies_after_end,
+                                    bool adjudicated) const {
+  assert(rmob_info_.size() == training_data_.size());
+  const int size = training_data_.size();
+  std::vector<V7TrainingData> chunks(size);
+
+  // Short term averages of the values in the rest of the game, the same as the
+  // ones which the trainer computes for the V6 format.
+  constexpr float kDecay = 5.0f / 6.0f;
+  float q_st = 0.0f;
+  float d_st = 0.0f;
+  for (int i = size - 1; i >= 0; --i) {
+    V7TrainingData& chunk = chunks[i];
+    static_cast<V6TrainingData&>(chunk) = training_data_[i];
+    chunk.version = 7;
+
+    // The sides alternate.
+    const float decay = i == size - 1 ? 0.0f : kDecay;
+    q_st = -decay * q_st + (1.0f - decay) * chunk.root_q;
+    d_st = decay * d_st + (1.0f - decay) * chunk.root_d;
+    chunk.q_st = q_st;
+    chunk.d_st = d_st;
+    auto played_idx = [&](int idx) -> uint16_t {
+      return idx < size ? training_data_[idx].played_idx : 65535;
+    };
+    chunk.opp_played_idx = played_idx(i + 1);
+    chunk.next_played_idx = played_idx(i + 2);
+
+    const bool black_to_move =
+        IsCanonicalFormat(static_cast<pblczero::NetworkFormat::InputFormat>(
+            chunk.input_format))
+            ? (chunk.invariance_info & (1u << 7)) != 0
+            : chunk.side_to_move_or_enpassant != 0;
+    const int score = black_to_move ? -white_score : white_score;
+    chunk.result_q = rmob::ScoreOutcome(score, black_to_move).wl;
+    chunk.result_d = 1.0f - std::abs(chunk.result_q);
+    chunk.plies_left = size - i + plies_after_end;
+    if (adjudicated) {
+      // Game adjudicated, max game length exceeded.
+      chunk.invariance_info |= (1u << 5) | (1u << 4);
+    }
+    chunk.reserved[0] = rmob_info_[i].accrual;
+    chunk.reserved[1] = score;
+    chunk.reserved[2] = 1.0f;
+    chunk.reserved[3] = rmob_info_[i].solved ? 1.0f : 0.0f;
+  }
+  for (const auto& chunk : chunks) writer->WriteChunk(chunk);
 }
 
 }  // namespace lczero
