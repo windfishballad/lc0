@@ -46,7 +46,7 @@ std::string GetLc0CacheDirectory() {
 
 }  // namespace
 
-TrainingDataWriter::TrainingDataWriter(int game_id) {
+TrainingDataWriter::TrainingDataWriter(int game_id, int fork) {
   static std::string directory =
       GetLc0CacheDirectory() + "data-" + Random::Get().GetString(12);
   // It's fine if it already exists.
@@ -54,7 +54,9 @@ TrainingDataWriter::TrainingDataWriter(int game_id) {
 
   std::ostringstream oss;
   oss << directory << '/' << "game_" << std::setfill('0') << std::setw(6)
-      << game_id << ".gz";
+      << game_id;
+  if (fork) oss << "_fork" << fork;
+  oss << ".gz";
 
   filename_ = oss.str();
   fout_ = gzopen(filename_.c_str(), "wb");

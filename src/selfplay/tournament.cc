@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <climits>
 #include <fstream>
+#include <numeric>
 
 #include "chess/pgn.h"
 #include "neural/memcache.h"
@@ -118,6 +119,11 @@ const OptionId kRmobPlaythroughId{
     "The percentage of games which are played to the end with the moves of the "
     "reset mobility tablebases, instead of stopping at the first position "
     "which they have."};
+const OptionId kRmobForksId{
+    "rmob-forks", "RmobForks",
+    "Largest number of blunders (see rmob-blunder-threshold) in each training "
+    "game after which another game goes on with the best move, without random "
+    "moves. They are chosen at random if there are more. -1 for no limit."};
 
 uint64_t GetOpeningSeed(const OptionsDict& options) {
   if (options.Exists<int>(kOpeningSeedId)) {
@@ -169,6 +175,7 @@ void SelfPlayTournament::PopulateOptions(OptionsParser* options) {
   options->Add<StringOption>(kRmobTablebaseId);
   options->Add<IntOption>(kRmobProbeLimitId, 0, 6) = 6;
   options->Add<FloatOption>(kRmobPlaythroughId, 0.0f, 100.0f) = 0.0f;
+  options->Add<IntOption>(kRmobForksId, -1, 1000) = -1;
   SelfPlayGame::PopulateUciParams(options);
 
   auto defaults = options->GetMutableDefaultsOptions();
@@ -213,7 +220,8 @@ SelfPlayTournament::SelfPlayTournament(const OptionsDict& options,
       kTournamentResultsFile(
           options.Get<std::string>(kTournamentResultsFileId)),
       kDiscardedStartChance(options.Get<float>(kDiscardedStartChanceId)),
-      kRmobPlaythrough(options.Get<float>(kRmobPlaythroughId)) {
+      kRmobPlaythrough(options.Get<float>(kRmobPlaythroughId)),
+      kRmobForks(options.Get<int>(kRmobForksId)) {
   multi_games_size_ = std::max(kPolicyGamesSize, kValueGamesSize);
   std::string book = options.Get<std::string>(kOpeningsFileId);
   if (!book.empty()) {
@@ -479,6 +487,9 @@ void SelfPlayTournament::PlayOneGame(int game_number) {
     }
     if (kTraining &&
         game_info.play_start_ply < static_cast<int>(game_info.moves.size())) {
+      PlayForks(options, game_info,
+                player1_black ? player2_threads : player1_threads,
+                player1_black ? player1_threads : player2_threads, &game);
       TrainingDataWriter writer(game_number);
       game.WriteTrainingData(&writer);
       writer.Finalize();
@@ -510,6 +521,69 @@ void SelfPlayTournament::PlayOneGame(int game_number) {
   {
     Mutex::Lock lock(mutex_);
     games_.erase(game_iter);
+  }
+}
+
+void SelfPlayTournament::PlayForks(const PlayerOptions (&options)[2],
+                                   const GameInfo& game_info, int white_threads,
+                                   int black_threads, SelfPlayGame* game) {
+  std::vector<Opening> forks = game->GetForks();
+  std::vector<int> order(forks.size());
+  std::iota(order.begin(), order.end(), 0);
+  if (kRmobForks >= 0 && kRmobForks < static_cast<int>(order.size())) {
+    Random::Get().Shuffle(order.begin(), order.end());
+    order.resize(kRmobForks);
+  }
+  if (order.empty()) return;
+
+  OptionsDict dicts[2] = {OptionsDict(options[0].uci_options),
+                          OptionsDict(options[1].uci_options)};
+  PlayerOptions fork_options[2] = {options[0], options[1]};
+  for (int i : {0, 1}) {
+    SelfPlayGame::SetForkOptions(&dicts[i]);
+    fork_options[i].uci_options = &dicts[i];
+  }
+
+  for (const int idx : order) {
+    std::list<std::unique_ptr<SelfPlayGame>>::iterator fork_iter;
+    SyzygyTablebase* syzygy_tb;
+    {
+      Mutex::Lock lock(mutex_);
+      if (abort_) return;
+      games_.emplace_front(std::make_unique<SelfPlayGame>(
+          fork_options[0], fork_options[1], kShareTree, forks[idx]));
+      fork_iter = games_.begin();
+      syzygy_tb = syzygy_tb_.get();
+    }
+    auto& fork = **fork_iter;
+    fork.Play(white_threads, black_threads, kTraining, syzygy_tb,
+              /* enable_resign */ false,
+              Random::Get().GetFloat(100.0f) < kRmobPlaythrough);
+
+    // There is no score if it was aborted.
+    if (fork.GetRmobScore()) {
+      game->SetForkResult(idx, fork);
+      GameInfo info;
+      info.game_result = fork.GetGameResult();
+      info.is_black = game_info.is_black;
+      info.game_id = game_info.game_id;
+      info.fork = idx + 1;
+      info.initial_fen = game_info.initial_fen;
+      info.moves = fork.GetMoves();
+      info.play_start_ply = fork.GetStartPly();
+      info.rmob_score = fork.GetRmobScore();
+      if (info.play_start_ply < static_cast<int>(info.moves.size())) {
+        TrainingDataWriter writer(info.game_id, info.fork);
+        fork.WriteTrainingData(&writer);
+        writer.Finalize();
+        info.training_filename = writer.GetFileName();
+      }
+      game_callback_(info);
+    }
+    Mutex::Lock lock(mutex_);
+    tournament_info_.move_count_ += fork.move_count_;
+    tournament_info_.nodes_total_ += fork.nodes_total_;
+    games_.erase(fork_iter);
   }
 }
 

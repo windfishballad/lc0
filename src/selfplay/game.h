@@ -92,6 +92,17 @@ class SelfPlayGame {
   // Writes training data to a file.
   void WriteTrainingData(TrainingDataWriter* writer) const;
 
+  // With reset mobility: returns the positions where a random move was a
+  // blunder, each with the best move played instead, for another game to go on
+  // from there. In the order of the game.
+  std::vector<Opening> GetForks() const;
+  // Gives the end of the fork number @idx, which corrects the training data of
+  // the positions before it. Without it they get the value of the search.
+  void SetForkResult(int idx, const SelfPlayGame& fork);
+  // Options for the games which go on from a fork: no random moves, and the
+  // opening is played until its end.
+  static void SetForkOptions(OptionsDict* options);
+
   // With reset mobility everything but a mate is a draw, see GetRmobScore().
   GameResult GetGameResult() const { return game_result_; }
   // Reset mobility score of a finished game for White, nothing without reset
@@ -133,6 +144,13 @@ class SelfPlayGame {
   std::optional<int> rmob_score_;
   // Plies between the last move and the moment when the score is secured.
   int rmob_plies_after_end_ = 0;
+  // Random moves which were blunders, with the best move and its ply.
+  std::vector<V6TrainingDataArray::RmobBlunder> blunders_;
+  struct BestMove {
+    int ply;
+    Move move;
+  };
+  std::vector<BestMove> fork_moves_;
   // Track minimum eval for each player so that GetWorstEvalForWinnerOrDraw()
   // can be calculated after end of game.
   float min_eval_[2] = {1.0f, 1.0f};

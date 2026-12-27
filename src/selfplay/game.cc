@@ -66,6 +66,14 @@ const OptionId kOpeningStopProbId{
     "opening-stop-prob", "OpeningStopProb",
     "From each opening move, start a self-play game with probability max(p, "
     "1/n), where p is the value given and n the opening moves remaining."};
+const OptionId kRmobBlunderThresholdId{
+    "rmob-blunder-threshold", "RmobBlunderThreshold",
+    "With reset mobility, a move chosen with temperature is a blunder if its Q "
+    "is worse than the one of the best move by more than this, or if it misses "
+    "a proven mate or allows one. In the training data, the positions until "
+    "the blunder don't get the result of the game, but the one of the game "
+    "which goes on with the best move (see rmob-forks), or else the value of "
+    "the search. 2 turns this off."};
 }  // namespace
 
 void SelfPlayGame::PopulateUciParams(OptionsParser* options) {
@@ -78,6 +86,7 @@ void SelfPlayGame::PopulateUciParams(OptionsParser* options) {
   PopulateTimeManagementOptions(classic::RunType::kSelfplay, options);
   options->Add<StringOption>(kSyzygyTablebaseId);
   options->Add<FloatOption>(kOpeningStopProbId, 0.0f, 1.0f) = 0.0f;
+  options->Add<FloatOption>(kRmobBlunderThresholdId, 0.0f, 2.0f) = 0.1f;
 }
 
 bool SelfPlayGame::CanResign(const OptionsDict& options) {
@@ -293,6 +302,17 @@ void SelfPlayGame::Play(int white_threads, int black_threads, bool training,
                          played_eval, best_is_proof, best_move, move,
                          legal_moves, nneval,
                          search_->GetParams().GetPolicySoftmaxTemp());
+
+      const float threshold =
+          options_[idx].uci_options->Get<float>(kRmobBlunderThresholdId);
+      if (rmob::IsActive() && threshold < 2.0f && !(move == best_move) &&
+          (best_eval.wl - played_eval.wl > threshold ||
+           (best_is_proof && best_eval.wl == 1 && played_eval.wl < 1) ||
+           (best_eval.wl > -1 && played_eval.wl == -1))) {
+        blunders_.push_back({training_data_.size() - 1, std::nullopt});
+        fork_moves_.push_back(
+            {start_ply_ + training_data_.size() - 1, best_move});
+      }
     }
 
     if (enable_resign && move_number >= options_[idx].uci_options->Get<int>(
@@ -422,11 +442,37 @@ void SelfPlayGame::Abort() {
 
 void SelfPlayGame::WriteTrainingData(TrainingDataWriter* writer) const {
   if (rmob_score_) {
-    training_data_.WriteRmob(writer, *rmob_score_, rmob_plies_after_end_,
-                             adjudicated_);
+    training_data_.WriteRmob(
+        writer, {*rmob_score_, rmob_plies_after_end_, adjudicated_}, blunders_);
   } else {
     training_data_.Write(writer, game_result_, adjudicated_);
   }
+}
+
+std::vector<Opening> SelfPlayGame::GetForks() const {
+  std::vector<Opening> result;
+  if (fork_moves_.empty()) return result;
+  const std::vector<Move> moves = GetMoves();
+  for (const auto& [ply, move] : fork_moves_) {
+    Opening fork{orig_fen_, MoveList(moves.begin(), moves.begin() + ply)};
+    fork.moves.push_back(move);
+    result.push_back(std::move(fork));
+  }
+  return result;
+}
+
+void SelfPlayGame::SetForkResult(int idx, const SelfPlayGame& fork) {
+  assert(fork.rmob_score_);
+  blunders_[idx].fork = {
+      *fork.rmob_score_,
+      fork.training_data_.size() + fork.rmob_plies_after_end_,
+      fork.adjudicated_};
+}
+
+void SelfPlayGame::SetForkOptions(OptionsDict* options) {
+  options->Set<float>(classic::SearchParams::kTemperatureId, 0.0f);
+  options->Set<float>(classic::SearchParams::kTemperatureEndgameId, 0.0f);
+  options->Set<float>(kOpeningStopProbId, 0.0f);
 }
 
 std::unique_ptr<classic::ChainedSearchStopper>

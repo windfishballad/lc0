@@ -38,8 +38,8 @@ struct V7TrainingData;
 class TrainingDataWriter {
  public:
   // Creates a new file to write in data directory. It will has @game_id
-  // somewhere in the filename.
-  TrainingDataWriter(int game_id);
+  // somewhere in the filename, and @fork if it isn't 0.
+  TrainingDataWriter(int game_id, int fork = 0);
   TrainingDataWriter(std::string filename);
 
   ~TrainingDataWriter() {

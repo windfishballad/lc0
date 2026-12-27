@@ -35,6 +35,10 @@ Without them it plays normal chess. All the search algorithms support it.
   If it is negative, Black has to get better. It is a multiple of 0.25 below 64.
 - Self-play follows these rules with `--rmob-paths`, and its training data has the
   accruals and the scores. The other training tools use the normal rules.
+  After each random blunder (`--rmob-blunder-threshold`, a loss of 0.1 of Q by
+  default) another game goes on with the best move (`--rmob-forks`, no limit by
+  default). It is written as `game_N_forkK.gz`, and its score replaces the one of
+  the game for the positions until the blunder.
 - liblzma is needed to build, and Windows is not supported.
 
 ### With BT6

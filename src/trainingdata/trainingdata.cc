@@ -327,9 +327,9 @@ void V6TrainingDataArray::AddSolved(
   rmob_info_.push_back({position.GetAccrual(), true});
 }
 
-void V6TrainingDataArray::WriteRmob(TrainingDataWriter* writer, int white_score,
-                                    int plies_after_end,
-                                    bool adjudicated) const {
+void V6TrainingDataArray::WriteRmob(
+    TrainingDataWriter* writer, const RmobResult& result,
+    std::span<const RmobBlunder> blunders) const {
   assert(rmob_info_.size() == training_data_.size());
   const int size = training_data_.size();
   std::vector<V7TrainingData> chunks(size);
@@ -339,7 +339,13 @@ void V6TrainingDataArray::WriteRmob(TrainingDataWriter* writer, int white_score,
   constexpr float kDecay = 5.0f / 6.0f;
   float q_st = 0.0f;
   float d_st = 0.0f;
+  // The first blunder which was played from the current position on, if any.
+  const RmobBlunder* blunder = nullptr;
   for (int i = size - 1; i >= 0; --i) {
+    if (!blunders.empty() && blunders.back().index == i) {
+      blunder = &blunders.back();
+      blunders = blunders.first(blunders.size() - 1);
+    }
     V7TrainingData& chunk = chunks[i];
     static_cast<V6TrainingData&>(chunk) = training_data_[i];
     chunk.version = 7;
@@ -361,11 +367,22 @@ void V6TrainingDataArray::WriteRmob(TrainingDataWriter* writer, int white_score,
             chunk.input_format))
             ? (chunk.invariance_info & (1u << 7)) != 0
             : chunk.side_to_move_or_enpassant != 0;
-    const int score = black_to_move ? -white_score : white_score;
-    chunk.result_q = rmob::ScoreOutcome(score, black_to_move).wl;
-    chunk.result_d = 1.0f - std::abs(chunk.result_q);
-    chunk.plies_left = size - i + plies_after_end;
-    if (adjudicated) {
+    const RmobResult& end = blunder && blunder->fork ? *blunder->fork : result;
+    const int score = black_to_move ? -end.white_score : end.white_score;
+    if (blunder && !blunder->fork) {
+      const V6TrainingData& last = training_data_[blunder->index];
+      const int plies = blunder->index - i;
+      chunk.result_q = plies % 2 ? -last.best_q : last.best_q;
+      chunk.result_d = last.best_d;
+      chunk.plies_left = plies + last.best_m;
+      chunk.reserved[4] = 1.0f;
+    } else {
+      chunk.result_q = rmob::ScoreOutcome(score, black_to_move).wl;
+      chunk.result_d = 1.0f - std::abs(chunk.result_q);
+      chunk.plies_left =
+          (blunder ? blunder->index + 1 : size) - i + end.plies_after_end;
+    }
+    if (end.adjudicated) {
       // Game adjudicated, max game length exceeded.
       chunk.invariance_info |= (1u << 5) | (1u << 4);
     }

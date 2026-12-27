@@ -78,6 +78,10 @@ class SelfPlayTournament {
 
   void Worker();
   void PlayOneGame(int game_id);
+  // Plays the forks of a finished game with reset mobility, writes their
+  // training data and gives their results to the game.
+  void PlayForks(const PlayerOptions (&options)[2], const GameInfo& game_info,
+                 int white_threads, int black_threads, SelfPlayGame* game);
   void PlayMultiGames(int game_id, size_t game_count);
   void SaveResults() REQUIRES(mutex_);
 
@@ -121,6 +125,7 @@ class SelfPlayTournament {
   const std::string kTournamentResultsFile;
   const float kDiscardedStartChance;
   const float kRmobPlaythrough;
+  const int kRmobForks;
 };
 
 }  // namespace lczero

@@ -59,10 +59,31 @@ class V6TrainingDataArray {
   void Write(TrainingDataWriter* writer, GameResult result,
              bool adjudicated) const;
 
-  // The same with reset mobility, in the V7 format. @white_score is the score
-  // of the game for White, secured @plies_after_end plies after its last move.
-  void WriteRmob(TrainingDataWriter* writer, int white_score,
-                 int plies_after_end, bool adjudicated) const;
+  // How a game with reset mobility ended.
+  struct RmobResult {
+    // Score for White.
+    int white_score = 0;
+    // Plies from the last move until the score is secured.
+    int plies_after_end = 0;
+    bool adjudicated = false;
+  };
+  // A random move which was a blunder. The end of the game says nothing about
+  // the positions until this one.
+  struct RmobBlunder {
+    // Number of the chunk of the position where it was played.
+    int index;
+    // End of the game with the best move instead, with the plies counted from
+    // the position after it. If it was not played, the value of the search is
+    // the result, and the score is unknown.
+    std::optional<RmobResult> fork;
+  };
+
+  // The same with reset mobility, in the V7 format. The blunders are in the
+  // order of the game.
+  void WriteRmob(TrainingDataWriter* writer, const RmobResult& result,
+                 std::span<const RmobBlunder> blunders = {}) const;
+
+  int size() const { return training_data_.size(); }
 
  private:
   // What only depends on the position.

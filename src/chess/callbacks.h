@@ -125,6 +125,9 @@ struct GameInfo {
   std::optional<float> min_false_positive_threshold;
   // Reset mobility score for White, if the game was played with it.
   std::optional<int> rmob_score;
+  // If the game goes on with the best move instead of a blunder of the game with
+  // the same id, its number (1-based).
+  int fork = 0;
 
   using Callback = std::function<void(const GameInfo&)>;
 };

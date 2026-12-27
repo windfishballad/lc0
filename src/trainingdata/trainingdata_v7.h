@@ -47,6 +47,8 @@ struct V7TrainingData : V6TrainingData {
   //  2: 1 if these fields are used, 0 otherwise
   //  3: 1 if the policy and the values come from the tablebases, 0 if they come
   //     from a search
+  //  4: 1 if the score [1] is not reliable, as a random move spoiled the game
+  //     later on. The result then is the value of the search before this move
   float reserved[8];
 } PACKED_STRUCT;
 static_assert(sizeof(V7TrainingData) == 8396, "Wrong struct size");
