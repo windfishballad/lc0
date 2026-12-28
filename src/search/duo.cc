@@ -117,58 +117,20 @@ void Partner::StartSearch(const OptionsDict& options) {
   ++generation_;
   error_.clear();
   stockfish_.Open(name, &error_);
-  for (auto& c : counts_) {
-    c.probes = c.hits = c.with_move = c.same_move = c.depth = 0;
-  }
-}
-
-uint64_t Partner::NewPosition(const Position& position,
-                              const MoveList& legal_moves) {
-  const uint64_t key = PositionKey(position, legal_moves);
-  auto& c = counts_[0];
-  c.probes.fetch_add(1, std::memory_order_relaxed);
-  if (SfEntry entry; stockfish_.Probe(key, &entry)) {
-    c.hits.fetch_add(1, std::memory_order_relaxed);
-    c.depth.fetch_add(std::max(0, entry.depth), std::memory_order_relaxed);
-    if (entry.move) {
-      c.with_move.fetch_add(1, std::memory_order_relaxed);
-      // Counts the legal ones here: all of them should be.
-      for (const Move move : legal_moves) {
-        if (EncodeMove(move, key & 1) != entry.move) continue;
-        c.same_move.fetch_add(1, std::memory_order_relaxed);
-        break;
-      }
-    }
-  }
-  return key;
+  counts_ = {};
 }
 
 bool Partner::WantsUpdate(double old_visits, double visits) const {
   if (visits < min_visits_) return false;
-  // Four times for each doubling.
+  // Once for each doubling.
   auto step = [](double x) {
-    return std::bit_cast<uint32_t>(static_cast<float>(x)) >> 21;
+    return std::bit_cast<uint32_t>(static_cast<float>(x)) >> 23;
   };
   return old_visits < min_visits_ || step(old_visits) != step(visits);
 }
 
-std::optional<SfEntry> Partner::UsableHint(const SfEntry& entry) const {
-  // With an upper bound all the moves were bad, and this one is an old one.
-  if (!gives_policy() || !entry.move || entry.bound == kUpper ||
-      entry.depth < policy_depth_) {
-    return {};
-  }
-  return entry;
-}
-
-std::optional<SfEntry> Partner::GetHint(uint64_t key) const {
-  SfEntry entry;
-  if (!gives_policy() || !stockfish_.Probe(key, &entry)) return {};
-  return UsableHint(entry);
-}
-
-Lc0Data Partner::Publish(uint64_t key, float visits, float q,
-                         std::span<Child> children) {
+Lc0Data Partner::MakeData(uint64_t key, float visits, float q,
+                          std::span<Child> children) {
   Lc0Data data;
   data.visits = visits;
   data.q = std::clamp(q, -1.0f, 1.0f);
@@ -188,30 +150,84 @@ Lc0Data Partner::Publish(uint64_t key, float visits, float q,
           std::clamp(children[i].visits / total, 0.0f, 1.0f) * 65535;
     }
   }
-  own_.Write(key, data, generation_);
   return data;
 }
 
-std::optional<SfEntry> Partner::Update(uint64_t key, float visits, float q,
-                                       std::span<Child> children) {
-  const Lc0Data data = Publish(key, visits, q, children);
-
-  auto& c = counts_[visits < 100 ? 1 : visits < 1000 ? 2 : 3];
-  c.probes.fetch_add(1, std::memory_order_relaxed);
-  if (SfEntry entry; stockfish_.Probe(key, &entry)) {
-    c.hits.fetch_add(1, std::memory_order_relaxed);
-    c.depth.fetch_add(std::max(0, entry.depth), std::memory_order_relaxed);
-    if (entry.move) {
-      c.with_move.fetch_add(1, std::memory_order_relaxed);
-      c.same_move.fetch_add(entry.move == data.moves[0],
-                            std::memory_order_relaxed);
-    }
-    return UsableHint(entry);
+void Partner::Exchange(std::span<const News> news, std::vector<Hint>* hints) {
+  constexpr size_t kAhead = 8;
+  for (size_t i = 0; i < news.size(); ++i) {
+    if (i + kAhead < news.size()) own_.Prefetch(news[i + kAhead].key);
+    own_.Write(news[i].key, news[i].data, generation_);
   }
-  return {};
+
+  std::vector<const News*> asked;
+  std::vector<uint64_t> keys;
+  asked.reserve(news.size());
+  keys.reserve(news.size());
+  for (const News& n : news) {
+    if (!n.wants_hint) continue;
+    asked.push_back(&n);
+    keys.push_back(n.key);
+  }
+  std::vector<SfEntry> entries(keys.size());
+  stockfish_.ProbeMany(keys.data(), entries.data(), keys.size());
+  std::array<Counts, 4> counts;
+  for (size_t i = 0; i < asked.size(); ++i) {
+    const News& n = *asked[i];
+    const SfEntry& entry = entries[i];
+    const float visits = n.data.visits;
+    counts[visits < 100 ? 1 : visits < 1000 ? 2 : 3].Add(
+        entry, entry.move == n.data.moves[0]);
+    if (!IsUsable(entry)) continue;
+    const auto depth = static_cast<uint8_t>(std::clamp(entry.depth, 0, 255));
+    const bool same = entry.move == n.hint_move;
+    if (same && depth == n.hint_depth) continue;
+    hints->push_back({n.node, n.key, entry.move, depth, same});
+  }
+  AddCounts(counts);
+}
+
+void Partner::AskAboutNew(std::span<const uint64_t> keys,
+                          std::vector<Hint>* hints) {
+  std::vector<SfEntry> entries(keys.size());
+  stockfish_.ProbeMany(keys.data(), entries.data(), keys.size());
+  std::array<Counts, 4> counts;
+  hints->clear();
+  hints->reserve(keys.size());
+  for (size_t i = 0; i < keys.size(); ++i) {
+    const SfEntry& entry = entries[i];
+    counts[0].Add(entry, false);
+    const bool usable = IsUsable(entry);
+    hints->push_back(
+        {nullptr, keys[i], usable ? entry.move : uint16_t{0},
+         static_cast<uint8_t>(std::clamp(entry.depth, 0, 255)), false});
+  }
+  AddCounts(counts);
+}
+
+void Partner::Counts::Add(const SfEntry& entry, bool same) {
+  ++probes;
+  if (entry.bound == kNoBound && !entry.move) return;
+  ++hits;
+  depth += std::max(0, entry.depth);
+  if (!entry.move) return;
+  ++with_move;
+  same_move += same;
+}
+
+void Partner::AddCounts(const std::array<Counts, 4>& counts) {
+  std::lock_guard lock(counts_mutex_);
+  for (size_t i = 0; i < counts.size(); ++i) {
+    counts_[i].probes += counts[i].probes;
+    counts_[i].hits += counts[i].hits;
+    counts_[i].with_move += counts[i].with_move;
+    counts_[i].same_move += counts[i].same_move;
+    counts_[i].depth += counts[i].depth;
+  }
 }
 
 std::string Partner::GetStats() const {
+  std::lock_guard lock(counts_mutex_);
   std::string result = "duo lc0";
   if (!error_.empty()) result += " (" + error_ + ")";
   constexpr const char* kNames[] = {"new", "n<100", "n<1000", "n1000+"};
@@ -221,8 +237,8 @@ std::string Partner::GetStats() const {
     result += std::string(" | ") + kNames[i] + " probes " +
               std::to_string(c.probes) + " hits " + std::to_string(hits) +
               " depth " + std::to_string(hits ? c.depth / hits : 0) +
-              " moves " + std::to_string(c.with_move) +
-              (i ? " same " : " legal ") + std::to_string(c.same_move);
+              " moves " + std::to_string(c.with_move);
+    if (i) result += " same " + std::to_string(c.same_move);
   }
   return result;
 }

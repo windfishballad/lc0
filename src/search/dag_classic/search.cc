@@ -1275,6 +1275,13 @@ void SearchWorker::MaybeOutputInfoTask::DoTask(int tid) {
   done_.store(1, std::memory_order_release);
 }
 
+void SearchWorker::DuoTask::DoTask(int tid) {
+  // Nested inside another task it could delay a thread which holds nodes_mutex_.
+  // Then the scheduling thread does it later.
+  if (tid < task_workers_ && Depth() == 1) worker_.ExchangeWithDuo();
+  done_.store(1, std::memory_order_release);
+}
+
 void SearchWorker::MaybeOutputInfo() {
   search_->MaybeOutputInfo(iteration_stats_);
 }
@@ -2058,6 +2065,11 @@ void SearchWorkerCachedState::StartANewSearch(const SearchParams& params,
   const size_t capacity = solidify_candidates_.capacity();
   solidify_candidates_.clear();
   solidify_candidates_.reserve(capacity);
+  // Their nodes can be gone.
+  duo_news_.clear();
+  duo_hints_.clear();
+  duo_new_hints_.clear();
+  duo_exchanged_ = false;
 }
 
 SearchWorker::SearchWorker(int tid, SearchWorkerCachedState& state,
@@ -2075,7 +2087,8 @@ SearchWorker::SearchWorker(int tid, SearchWorkerCachedState& state,
       params_(params),
       moves_left_support_(search_->backend_attributes_.has_mlh),
       cancel_task_(*this),
-      output_task_{*this} {
+      output_task_{*this},
+      duo_task_{*this} {
   int total_workers =
       search_->state_.task_queue_.Size() + search_->total_workers_;
   iteration_memory_managers_.resize(total_workers);
@@ -2377,7 +2390,8 @@ class BackupTask final : public TaskQueue::PickTask {
                              : worker_.GetDelayedOutOfOrderPath(i + start_);
 
       result +=
-          worker_.DoBackupUpdateSingleNode<use_tasks>(node_to_process, path);
+          worker_.DoBackupUpdateSingleNode<use_tasks>(node_to_process, path,
+                                                      &duo_news_);
     }
     result_ = result;
   }
@@ -2389,6 +2403,7 @@ class BackupTask final : public TaskQueue::PickTask {
 
  public:
   SearchWorker::BackupUpdateResults result_;
+  std::vector<duo::Partner::News> duo_news_;
 
  private:
   std::atomic<int> done_{0};
@@ -2490,6 +2505,10 @@ bool SearchWorker::GatherMinibatch() {
   int cur_n = 0;
 
   absl::Cleanup schedule_output = [this] {
+    if (duo::Partner::Get().active()) {
+      duo_task_.Reset(tid_, search_->state_.task_queue_.Size());
+      search_->state_.task_queue_.SubmitTask(duo_task_, tid_);
+    }
     output_task_.Reset(tid_, search_->state_.task_queue_.Size());
     search_->state_.task_queue_.SubmitTask(output_task_, tid_);
     search_->state_.task_queue_.DeactivateTasks();
@@ -2502,6 +2521,7 @@ bool SearchWorker::GatherMinibatch() {
     if (minibatch_size) search_->RecordNPSStartTime();
     ScheduleCancelTask(0, state_.collisions_.size(), true);
   };
+  ApplyDuoHints();
   SolidifyCandidates(*this, search_->state_, tid_, state_.solidify_candidates_);
   cur_n = search_->root_node_->GetN();
   // TODO: GetEstimatedRemainingPlayouts has already had smart pruning factor
@@ -2581,6 +2601,9 @@ bool SearchWorker::GatherMinibatch() {
         search_->cum_depth_ += task.result_.cum_depth_;
         search_->max_depth_ =
             std::max(search_->max_depth_, task.result_.max_depth_);
+        if (!task.duo_news_.empty()) {
+          state_.duo_news_.push_back(std::move(task.duo_news_));
+        }
       }
       state_.ooobatch_.clear();
       cancel_task_.Wait(tid_);
@@ -3347,7 +3370,7 @@ void SearchWorker::ExtendNode(NodeToProcess& picked_node,
       new_node->SetBounds(tb_info.lower, tb_info.upper);
     }
     if (auto& partner = duo::Partner::Get(); partner.active()) {
-      new_node->SetDuoKey(partner.NewPosition(history.Last(), legal_moves));
+      new_node->SetDuoKey(duo::PositionKey(history.Last(), legal_moves));
     }
     bool inserted;
     std::tie(entry, inserted) =
@@ -3421,14 +3444,13 @@ void SearchWorker::RunNNComputation() {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 namespace {
 
-// Remembers the move of the other engine, if there is one.
-void SetDuoHint(LowNode& node, const std::optional<duo::SfEntry>& entry) {
-  if (!entry) return;
+// Remembers the move of the other engine.
+void SetDuoHint(LowNode& node, const duo::Partner::Hint& hint) {
   const bool black_to_move = node.GetDuoKey() & 1;
   const EdgeIterator edges = node.GetEdges();
   for (int i = 0; i < node.GetNumEdges(); ++i) {
-    if (duo::EncodeMove(edges[i].GetMove(), black_to_move) == entry->move) {
-      node.SetHint(i, entry->depth);
+    if (duo::EncodeMove(edges[i].GetMove(), black_to_move) == hint.move) {
+      node.SetHint(i, hint.depth);
       return;
     }
   }
@@ -3436,8 +3458,53 @@ void SetDuoHint(LowNode& node, const std::optional<duo::SfEntry>& entry) {
 
 }  // namespace
 
-void SearchWorker::FetchSingleNodeResult(const NodeToProcess* node_to_process,
-                                         const BackupPath& path) {
+// The new nodes of the batch belong to this thread until their backup.
+void SearchWorker::AskDuoAboutNewNodes() {
+  auto& partner = duo::Partner::Get();
+  if (!partner.active()) return;
+  std::vector<uint64_t> keys;
+  std::vector<int> indices;
+  keys.reserve(state_.minibatch_.size());
+  indices.reserve(state_.minibatch_.size());
+  for (size_t i = 0; i < state_.minibatch_.size(); ++i) {
+    if (!state_.minibatch_[i].nn_queried) continue;
+    const auto& low_node =
+        std::get<0>(GetMinibatchPath(i).back())->GetLowNode();
+    keys.push_back(low_node->GetDuoKey());
+    indices.push_back(state_.minibatch_[i].eval_index);
+  }
+  std::vector<duo::Partner::Hint> hints;
+  partner.AskAboutNew(keys, &hints);
+  state_.duo_new_hints_.assign(state_.eval_results_.size(), {});
+  for (size_t i = 0; i < hints.size(); ++i) {
+    state_.duo_new_hints_[indices[i]] = hints[i];
+  }
+}
+
+void SearchWorker::ExchangeWithDuo() {
+  AskDuoAboutNewNodes();
+  for (const auto& news : state_.duo_news_) {
+    duo::Partner::Get().Exchange(news, &state_.duo_hints_);
+  }
+  state_.duo_news_.clear();
+  state_.duo_exchanged_ = true;
+}
+
+void SearchWorker::ApplyDuoHints() {
+  for (const auto& hint : state_.duo_hints_) {
+    LowNode& node = *hint.node;
+    if (hint.same_move) {
+      node.SetHintDepth(hint.depth);
+    } else {
+      SetDuoHint(node, hint);
+    }
+  }
+  state_.duo_hints_.clear();
+}
+
+void SearchWorker::FetchSingleNodeResult(
+    const NodeToProcess* node_to_process, const BackupPath& path,
+    std::vector<duo::Partner::News>* duo_news) {
   assert(node_to_process->nn_queried);
 
   assert(node_to_process->eval_index >= 0);
@@ -3487,6 +3554,13 @@ void SearchWorker::FetchSingleNodeResult(const NodeToProcess* node_to_process,
   low_node->SortEdges();
   if (auto& partner = duo::Partner::Get();
       low_node->GetDuoKey() && partner.active()) {
+    // Nodes which were found without the network were not asked about.
+    const size_t index = node_to_process->eval_index;
+    const duo::Partner::Hint* hint =
+        index < state_.duo_new_hints_.size() &&
+                state_.duo_new_hints_[index].key == low_node->GetDuoKey()
+            ? &state_.duo_new_hints_[index]
+            : nullptr;
     // Before the hint, which changes the order.
     if (partner.WantsUpdate(0.0, 1.0)) {
       std::array<duo::Partner::Child, duo::kMoves> children;
@@ -3496,12 +3570,13 @@ void SearchWorker::FetchSingleNodeResult(const NodeToProcess* node_to_process,
         const Edge& edge = low_node->GetEdges()[i];
         children[i] = {edge.GetMove(), 0.0f, edge.GetP()};
       }
-      partner.Publish(low_node->GetDuoKey(), 1.0f, eval.q,
-                      {children.data(), count});
+      duo_news->push_back(
+          {low_node.get(), low_node->GetDuoKey(),
+           duo::Partner::MakeData(low_node->GetDuoKey(), 1.0f, eval.q,
+                                  {children.data(), count}),
+           0, 0, !hint});
     }
-    if (partner.gives_policy()) {
-      SetDuoHint(*low_node, partner.GetHint(low_node->GetDuoKey()));
-    }
+    if (hint && hint->move) SetDuoHint(*low_node, *hint);
   }
 
   // Add Dirichlet noise if enabled and at root.
@@ -3529,6 +3604,11 @@ void SearchWorker::DoBackupUpdate(bool work_done) {
   LCTRACE_FUNCTION_SCOPE;
   // Nodes mutex for doing node updates.
   output_task_.Wait(tid_);
+  if (duo::Partner::Get().active()) {
+    duo_task_.Wait(tid_);
+    if (!state_.duo_exchanged_) ExchangeWithDuo();
+    state_.duo_exchanged_ = false;
+  }
   SharedMutex::Lock lock(search_->nodes_mutex_);
   NewMemoryIteration();
   auto tasks = ScheduleBackupUpdateTasks(
@@ -3561,6 +3641,9 @@ void SearchWorker::DoBackupUpdate(bool work_done) {
     search_->cum_depth_ += task.result_.cum_depth_;
     search_->max_depth_ =
         std::max(search_->max_depth_, task.result_.max_depth_);
+    if (!task.duo_news_.empty()) {
+      state_.duo_news_.push_back(std::move(task.duo_news_));
+    }
   }
 
   state_.minibatch_.clear();
@@ -3572,6 +3655,9 @@ void SearchWorker::DoBackupUpdate(bool work_done) {
     search_->cum_depth_ += task.result_.cum_depth_;
     search_->max_depth_ =
         std::max(search_->max_depth_, task.result_.max_depth_);
+    if (!task.duo_news_.empty()) {
+      state_.duo_news_.push_back(std::move(task.duo_news_));
+    }
   }
 
   // Always update the best child edge to simplify thread interaction.
@@ -3640,9 +3726,10 @@ bool SearchWorker::MaybeAdjustForTerminalOrTransposition(
 
 namespace {
 
-// Tells Stockfish about the node, if it has enough new visits. The node must be
-// locked.
-void UpdateDuo(LowNode& node, double new_visits) {
+// Notes what to tell the other engine about the node, if it has enough new
+// visits. The node must be locked.
+void CollectDuoNews(LowNode& node, double new_visits,
+                    std::vector<duo::Partner::News>* news) {
   auto& partner = duo::Partner::Get();
   const double visits = node.GetWeight();
   if (!partner.WantsUpdate(visits - new_visits, visits)) return;
@@ -3663,8 +3750,15 @@ void UpdateDuo(LowNode& node, double new_visits) {
     children[count++] = {move, 0.0f, edges[i].GetP()};
     ++more;
   }
-  SetDuoHint(node, partner.Update(node.GetDuoKey(), visits, node.GetWL(),
-                                  {children.data(), count}));
+  const uint64_t key = node.GetDuoKey();
+  const int hint = node.GetHintIndex();
+  news->push_back({&node, key,
+                   duo::Partner::MakeData(key, visits, node.GetWL(),
+                                          {children.data(), count}),
+                   hint < node.GetNumEdges()
+                       ? duo::EncodeMove(edges[hint].GetMove(), key & 1)
+                       : uint16_t{0},
+                   static_cast<uint8_t>(node.GetHintDepth()), true});
 }
 
 }  // namespace
@@ -3675,7 +3769,8 @@ void UpdateDuo(LowNode& node, double new_visits) {
 // node and node may adjust bounds and become a terminal during this batch.
 template <bool use_tasks>
 SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
-    const NodeToProcess& node_to_process, const BackupPath& path) {
+    const NodeToProcess& node_to_process, const BackupPath& path,
+    std::vector<duo::Partner::News>* duo_news) {
   auto [n, nr, nm, nw] = path.back();
 
   const auto& nl = n->GetLowNode();
@@ -3687,7 +3782,7 @@ SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
   }
 
   if (node_to_process.nn_queried) {
-    FetchSingleNodeResult(&node_to_process, path);
+    FetchSingleNodeResult(&node_to_process, path, duo_news);
   }
 
   // We follow the Backup path down to lock node next. It must be locked before
@@ -3818,7 +3913,7 @@ SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
       pl->AdjustForTerminal(v_delta, d_delta, m_delta, divisor, weight_to_fix);
     }
     if (pl->HasBounds()) pl->ClampToBounds();
-    if (pl->GetDuoKey()) UpdateDuo(*pl, avg_weight);
+    if (pl->GetDuoKey()) CollectDuoNews(*pl, avg_weight, duo_news);
 
     // Try setting parent bounds except the root or those already terminal.
     update_parent_bounds = update_parent_bounds && p != search_->root_node_ &&

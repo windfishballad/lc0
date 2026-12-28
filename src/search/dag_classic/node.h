@@ -772,6 +772,7 @@ class LowNode {
   // nodes must always be created in the order of the edges.
   static constexpr uint8_t kNoHint = 255;
   void SetHint(int index, int depth);
+  void SetHintDepth(int depth) { hint_depth_ = depth; }
   void ClearHint() { hint_index_ = kNoHint; }
   int GetHintIndex() const { return hint_index_; }
   int GetHintDepth() const { return hint_depth_; }

@@ -1,5 +1,5 @@
 // Two engines which search the same position at the same time, and read each other's tables. This file is the same in
-// both. It has no dependency on either of them.
+// both, but ProbeMany is only in the one of lc0. It has no dependency on either of them.
 //
 //  - The hash table of Stockfish stays in its own memory, with its large pages. A small shared file says where it is, and
 //    lc0 reads it from there. So both must run on the same Linux system, as the same user.
@@ -233,7 +233,39 @@ class SfTable {
 
   bool Probe(std::uint64_t key, SfEntry* entry) const {
     alignas(8) char cluster[kClusterBytes];
-    if (!ok_ || !Read(key, cluster)) return false;
+    return ok_ && Read(key, cluster) && Find(key, cluster, entry);
+  }
+
+  // The same for many, which is much faster. Entries which are not found get no move and no bound.
+  void ProbeMany(const std::uint64_t* keys, SfEntry* entries, std::size_t count) const {
+    constexpr std::size_t kMany = 256;
+    alignas(64) char clusters[kMany * kClusterBytes];
+    iovec remote[kMany];
+    const std::uint64_t cluster_count = ok_ ? header()->cluster_count.load() : 0;
+    for (std::size_t start = 0; start < count; start += kMany) {
+      const std::size_t n = count - start < kMany ? count - start : kMany;
+      ::ssize_t got = 0;
+      if (cluster_count) {
+        const std::uint64_t table = header()->table;
+        for (std::size_t i = 0; i < n; ++i) {
+          remote[i] = {reinterpret_cast<void*>(table + MulHi(keys[start + i], cluster_count) * kClusterBytes),
+                       kClusterBytes};
+        }
+        iovec local{clusters, n * kClusterBytes};
+        got = ::process_vm_readv(static_cast<pid_t>(header()->pid), &local, 1, remote, n, 0);
+      }
+      for (std::size_t i = 0; i < n; ++i) {
+        SfEntry& entry = entries[start + i];
+        if (static_cast<::ssize_t>((i + 1) * kClusterBytes) > got ||
+            !Find(keys[start + i], clusters + i * kClusterBytes, &entry)) {
+          entry = {0, 0, 0, 0, kNoBound};
+        }
+      }
+    }
+  }
+
+ private:
+  static bool Find(std::uint64_t key, const char* cluster, SfEntry* entry) {
     std::uint64_t keys;
     std::memcpy(&keys, cluster, 8);
     for (int i = 0; i < 3; ++i) {
@@ -252,7 +284,6 @@ class SfTable {
     return false;
   }
 
- private:
   const SfHeader* header() const { return reinterpret_cast<const SfHeader*>(file_.data()); }
   bool Read(std::uint64_t key, char* cluster) const {
     const std::uint64_t count = header()->cluster_count;

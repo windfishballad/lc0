@@ -7,9 +7,10 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <optional>
+#include <mutex>
 #include <span>
 #include <string>
+#include <vector>
 #include <vector>
 
 #include "chess/position.h"
@@ -18,6 +19,9 @@
 #include "utils/optionsparser.h"
 
 namespace lczero {
+namespace dag_classic {
+class LowNode;
+}
 namespace duo {
 
 using namespace ::duo;
@@ -43,10 +47,7 @@ class Partner {
   // Whether there is a name.
   bool active() const { return own_.ok(); }
 
-  // For a position which is new in the search. Returns the key.
-  uint64_t NewPosition(const Position& position, const MoveList& legal_moves);
-
-  // Whether the node has enough new visits for another entry.
+  // Whether the node has enough new visits to exchange news about it.
   bool WantsUpdate(double old_visits, double visits) const;
 
   struct Child {
@@ -54,18 +55,39 @@ class Partner {
     float visits;
     float policy;
   };
-  // Writes what lc0 knows for Stockfish. @q is for the side to move. Sorts the
-  // children: by visits, then by policy.
-  Lc0Data Publish(uint64_t key, float visits, float q,
-                  std::span<Child> children);
-  // @q is for the side to move. Sorts the children.
-  // Returns the hint for the node.
-  std::optional<SfEntry> Update(uint64_t key, float visits, float q,
-                                std::span<Child> children);
+  // What to tell Stockfish about a position. Only collects, so that it is fast
+  // enough for a place where the tree is locked. @q is for the side to move.
+  // Sorts the children: by visits, then by policy.
+  static Lc0Data MakeData(uint64_t key, float visits, float q,
+                          std::span<Child> children);
 
-  // The move which Stockfish prefers, if its search was deep enough. Nothing if
-  // hints for the policy are off.
-  std::optional<SfEntry> GetHint(uint64_t key) const;
+  // About a node, collected while the tree was locked.
+  struct News {
+    dag_classic::LowNode* node;
+    uint64_t key;
+    Lc0Data data;
+    // The present hint.
+    uint16_t hint_move;
+    uint8_t hint_depth;
+    // Whether to look for a better one.
+    bool wants_hint;
+  };
+  // A hint for a node: the move which Stockfish prefers.
+  struct Hint {
+    dag_classic::LowNode* node;
+    uint64_t key;
+    uint16_t move;
+    uint8_t depth;
+    // Whether the node has this move already, with another depth.
+    bool same_move;
+  };
+  // Writes the news for Stockfish, and appends the hints which are new. It
+  // takes some time: not to call while the tree is locked.
+  void Exchange(std::span<const News> news, std::vector<Hint>* hints);
+  // For positions which are new in the search. As many hints as keys, without
+  // a move if there is none. Not to call while the tree is locked either.
+  void AskAboutNew(std::span<const uint64_t> keys, std::vector<Hint>* hints);
+
   bool gives_policy() const { return policy_ > 0.0f && stockfish_.ok(); }
   // The part of the policy which goes to that move.
   float PolicyPart(int depth, float visits) const {
@@ -78,8 +100,10 @@ class Partner {
 
  private:
   struct Counts {
-    std::atomic<uint64_t> probes, hits, with_move, same_move, depth;
+    uint64_t probes = 0, hits = 0, with_move = 0, same_move = 0, depth = 0;
+    void Add(const SfEntry& entry, bool same);
   };
+  void AddCounts(const std::array<Counts, 4>& counts);
 
   std::string name_;
   std::string error_;
@@ -88,12 +112,18 @@ class Partner {
   uint16_t generation_ = 0;
   float min_visits_ = 0;
   static constexpr int kMaxDepth = 64;
-  std::optional<SfEntry> UsableHint(const SfEntry& entry) const;
+  // If its search was deep enough. With an upper bound all the moves were bad,
+  // and this one is an old one.
+  bool IsUsable(const SfEntry& entry) const {
+    return gives_policy() && entry.move && entry.bound != kUpper &&
+           entry.depth >= policy_depth_;
+  }
   float policy_ = 0;
   int policy_depth_ = 0;
   // As many visits of lc0 find moves as good as a search of that depth.
   std::array<float, kMaxDepth + 1> worth_ = {};
   // New positions, then by visits: less than 100, less than 1000 and more.
+  mutable std::mutex counts_mutex_;
   std::array<Counts, 4> counts_ = {};
 };
 

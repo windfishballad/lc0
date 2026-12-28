@@ -44,6 +44,7 @@
 #include "search/classic/stoppers/timemgr.h"
 #include "search/dag_classic/node.h"
 #include "search/dag_classic/params.h"
+#include "search/duo.h"
 #include "syzygy/syzygy.h"
 #include "utils/atomic.h"
 #include "utils/atomic_vector.h"
@@ -561,7 +562,7 @@ class SearchWorker {
 
   // Tasks to output uci info when it is least likely to cause task worker slow
   // down.
-  class MaybeOutputInfoTask final : public TaskQueue::PickTask {
+  class MaybeOutputInfoTask : public TaskQueue::PickTask {
    public:
     explicit MaybeOutputInfoTask(SearchWorker& worker) : worker_(worker) {}
 
@@ -571,11 +572,20 @@ class SearchWorker {
    private:
     void DoTask(int) override;
 
-   private:
+   protected:
     SearchWorker& worker_;
     int worker_id_ = -1;
     int task_workers_ = 0;
     std::atomic<int> done_{0};
+  };
+
+  // Exchanges data with the other engine while the network runs.
+  class DuoTask final : public MaybeOutputInfoTask {
+   public:
+    using MaybeOutputInfoTask::MaybeOutputInfoTask;
+
+   private:
+    void DoTask(int) override;
   };
 
   // TODO: Is there false sharing issues when inserting to AtomicVector?
@@ -696,7 +706,8 @@ class SearchWorker {
   };
   template <bool use_tasks>
   BackupUpdateResults DoBackupUpdateSingleNode(
-      const NodeToProcess& node_to_process, const BackupPath& path);
+      const NodeToProcess& node_to_process, const BackupPath& path,
+      std::vector<duo::Partner::News>* duo_news);
   bool IsMinibatch(const AtomicVector<NodeToProcess>& batch) const;
   bool IsOoOBatch(const AtomicVector<NodeToProcess>& batch) const;
 
@@ -722,7 +733,16 @@ class SearchWorker {
 
  public:
   void FetchSingleNodeResult(const NodeToProcess* node_to_process,
-                             const BackupPath& path);
+                             const BackupPath& path,
+                             std::vector<duo::Partner::News>* duo_news);
+
+  // The exchange with the other engine: about the new nodes of this batch, and
+  // the news of the last one. It takes some time, so a task worker does it
+  // while the network runs, without any lock.
+  void ExchangeWithDuo();
+  void AskDuoAboutNewNodes();
+  // Puts the answers into the tree, which must be locked.
+  void ApplyDuoHints();
 
   // Process a queued task.
   void ProcessTask(int tid);
@@ -772,6 +792,7 @@ class SearchWorker {
   alignas(kCacheLineSize) std::atomic<int> outstanding_tasks_ = 0;
   PickTaskCancelCollisions cancel_task_;
   MaybeOutputInfoTask output_task_;
+  DuoTask duo_task_;
   friend struct SearchWorkerCachedState;
 };
 
@@ -861,6 +882,12 @@ struct SearchWorkerCachedState {
   std::vector<EvalResult> eval_results_;
   std::vector<BackupPath> node_paths_;
   std::vector<LowNode*> solidify_candidates_;
+  // The exchange with the other engine: what to tell it, the hints for nodes of
+  // the tree, and the ones for the new nodes of the batch, by eval_index.
+  std::vector<std::vector<duo::Partner::News>> duo_news_;
+  std::vector<duo::Partner::Hint> duo_hints_;
+  std::vector<duo::Partner::Hint> duo_new_hints_;
+  bool duo_exchanged_ = false;
 };
 
 // Cached state between subsequent searches.
