@@ -7,6 +7,8 @@
 #include <sstream>
 #include <thread>
 
+#include "rmob/rmob.h"
+
 namespace lczero {
 namespace duo {
 namespace {
@@ -26,12 +28,18 @@ TEST(Duo, Keys) {
   EXPECT_EQ(KeyOf("8/8/8/2k5/3Pp3/8/8/4K3 b - d3 0 1"), 0x57B92D93A175625DULL);
 }
 
-// Games with the keys of all their positions, three lines for each.
+// Games with the keys of all their positions, three lines for each. For reset
+// mobility also with the folder of its tables, and the komi in quarters of G.
 TEST(Duo, KeysOfGames) {
   const char* path = std::getenv("LC0_TEST_DUO_KEYS");
   if (!path) GTEST_SKIP();
   std::ifstream file(path);
   ASSERT_TRUE(file.good());
+  if (const char* tables = std::getenv("LC0_TEST_RMOB_PATH")) {
+    const char* komi = std::getenv("LC0_TEST_DUO_KOMI");
+    ASSERT_GT(rmob::LoadTablebases(tables), 0);
+    rmob::Configure(6, komi ? std::atoi(komi) : 0);
+  }
   std::string fen, moves, keys;
   int count = 0;
   while (std::getline(file, fen) && std::getline(file, moves) &&

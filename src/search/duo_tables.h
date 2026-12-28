@@ -61,9 +61,11 @@ struct Zobrist {
 
   // The key as the hash table uses it.
   static std::uint64_t WithRule50(std::uint64_t key, int rule50) {
-    if (rule50 < 14) return key;
-    const std::uint64_t x = (rule50 - 14) / 8;
-    return key ^ ((x * 6364136223846793005ULL + 1442695040888963407ULL) << 1);
+    return rule50 < 14 ? key : key ^ MakeKey((rule50 - 14) / 8);
+  }
+  // make_key() of Stockfish, always even.
+  static std::uint64_t MakeKey(std::uint64_t seed) {
+    return (seed * 6364136223846793005ULL + 1442695040888963407ULL) << 1;
   }
 };
 
