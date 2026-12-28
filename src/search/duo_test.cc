@@ -88,6 +88,8 @@ TEST(Duo, Table) {
   EXPECT_EQ(found.moves[2], 3);
   EXPECT_EQ(found.shares[1], 20000);
   EXPECT_FALSE(reader.Probe(1234568, &found));
+  EXPECT_TRUE(reader.MayHave(1234567));
+  EXPECT_FALSE(reader.MayHave(1234568));
   // Another node with less visits, then a more recent search.
   data.visits = 50;
   writer.Write(1234567, data, 1);
@@ -118,7 +120,20 @@ TEST(Duo, Table) {
     });
   }
   for (auto& t : threads) t.join();
+  // A full filter starts again, the table stays.
+  writer.NewSearch();
+  EXPECT_TRUE(reader.MayHave(1234567));
+  for (uint64_t key = 1; key < 20000000; ++key) {
+    writer.Write(key * 0x9e3779b97f4a7c15ULL, data, 3);
+  }
+  writer.Write(7654321, data, 9);
+  writer.NewSearch();
+  EXPECT_FALSE(reader.MayHave(7654321));
+  EXPECT_TRUE(reader.Probe(7654321, &found));
+  writer.Write(7654321, data, 9);
+  EXPECT_TRUE(reader.MayHave(7654321));
   writer.Clear();
+  EXPECT_FALSE(reader.MayHave(7654321));
   EXPECT_FALSE(reader.Probe(1234567, &found));
   writer.Close();
   EXPECT_FALSE(reader.Open(name));

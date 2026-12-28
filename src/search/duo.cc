@@ -115,6 +115,7 @@ void Partner::StartSearch(const OptionsDict& options) {
     worth_[d] = 1000.0f * std::exp2((d - 16) / 2.0f);
   }
   ++generation_;
+  own_.NewSearch();
   error_.clear();
   stockfish_.Open(name, &error_);
   counts_ = {};
