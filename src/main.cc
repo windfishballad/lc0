@@ -36,6 +36,7 @@
 #include "tools/describenet.h"
 #include "tools/leela2onnx.h"
 #include "tools/onnx2leela.h"
+#include "tools/teach.h"
 #include "utils/commandline.h"
 #include "utils/esc_codes.h"
 #include "utils/logging.h"
@@ -103,6 +104,8 @@ int main(int argc, const char** argv) {
       CommandLine::RegisterMode("leela2onnx", "Convert Leela network to ONNX.");
       CommandLine::RegisterMode("onnx2leela",
                                 "Convert ONNX network to Leela net.");
+      CommandLine::RegisterMode("teach",
+                                "Mix the policy of a net into training games.");
       CommandLine::RegisterMode("describenet",
                                 "Shows details about the Leela network.");
     }
@@ -138,6 +141,8 @@ int main(int argc, const char** argv) {
       lczero::ConvertLeelaToOnnx();
     } else if (CommandLine::ConsumeCommand("onnx2leela")) {
       lczero::ConvertOnnxToLeela();
+    } else if (CommandLine::ConsumeCommand("teach")) {
+      lczero::Teach();
     } else if (CommandLine::ConsumeCommand("describenet")) {
       lczero::DescribeNetworkCmd();
     } else {

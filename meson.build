@@ -225,6 +225,7 @@ files += [
   'src/tools/describenet.cc',
   'src/tools/leela2onnx.cc',
   'src/tools/onnx2leela.cc',
+  'src/tools/teach.cc',
   'src/utils/histogram.cc',
   'src/utils/numa.cc',
   'src/utils/weights_adapter.cc',
