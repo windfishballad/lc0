@@ -767,6 +767,18 @@ class LowNode {
     assert(WLDMInvariantsHold());
   }
 
+  // The move which the other engine prefers, and the depth of its search. The
+  // edges which have not been started are ordered again, with this one first:
+  // nodes must always be created in the order of the edges.
+  static constexpr uint8_t kNoHint = 255;
+  void SetHint(int index, int depth);
+  void ClearHint() { hint_index_ = kNoHint; }
+  int GetHintIndex() const { return hint_index_; }
+  int GetHintDepth() const { return hint_depth_; }
+
+  uint64_t GetDuoKey() const { return duo_key_; }
+  void SetDuoKey(uint64_t key) { duo_key_ = key; }
+
   // Gets the first child.
   Node* GetChild() const {
     return !solid_edges_ ? child_.first_->GetChild()
@@ -1121,6 +1133,9 @@ class LowNode {
   // How many completed visits this node had.
   double weight_ = 0.0f;
 
+  // The position for the other engine, see search/duo.h. 0 without one.
+  uint64_t duo_key_ = 0;
+
   // 8 byte fields on 64-bit platforms, 4 byte on 32-bit.
   // Array of edges.
   // Child link union to help debugging based on type of edge data storage.
@@ -1149,6 +1164,9 @@ class LowNode {
   GameResult upper_bound_ : 2;
   // Set true if all edges (Node) are solid in a continues array. It
   bool solid_edges_ : 1 = false;
+  // See SetHint().
+  uint8_t hint_index_ = kNoHint;
+  uint8_t hint_depth_ = 0;
   // Debug only id as the last to avoid taking place of actively used variables
   // in the cache.
 #ifndef NDEBUG

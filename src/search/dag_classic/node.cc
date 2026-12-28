@@ -530,6 +530,7 @@ LowNode::LowNode(const LowNode& node, Move saved_child)
     : wl_(node.wl_),
       d_(node.d_),
       weight_(node.weight_),
+      duo_key_(node.duo_key_),
       m_(node.m_),
       num_edges_(node.num_edges_),
       terminal_type_(node.terminal_type_),
@@ -719,7 +720,41 @@ Node* Node::MakeSingleChild(Move move) {
   return CreateSingleChildNode(move);
 }
 
+void LowNode::SetHint(int index, int depth) {
+  assert(index < num_edges_);
+  hint_depth_ = std::clamp(depth, 0, 255);
+  if (num_edges_ >= kNoHint) return;
+  // The first edge after all those which have been started.
+  int first = 0;
+  for (Node* node = GetChild(); node; node = node->GetSibling()->get()) {
+    if (node->GetNStarted() > 0) first = node->Index() + 1;
+  }
+  hint_index_ = std::min(index, first);
+  if (index < first) return;
+
+  const EdgeIterator edges = GetEdges();
+  std::vector<std::pair<Move, float>> tail;
+  tail.reserve(num_edges_ - first);
+  for (int i = first; i < num_edges_; ++i) {
+    tail.emplace_back(edges[i].GetMove(), edges[i].GetP());
+  }
+  // The previous hint can be there with a low policy.
+  std::swap(tail[0], tail[index - first]);
+  std::stable_sort(
+      tail.begin() + 1, tail.end(),
+      [](const auto& a, const auto& b) { return a.second > b.second; });
+  for (int i = first; i < num_edges_; ++i) {
+    edges[i] = tail[i - first].first;
+    edges[i].SetP(tail[i - first].second);
+  }
+  // Nodes which exist already have a copy.
+  for (Node* node = GetChild(); node; node = node->GetSibling()->get()) {
+    if (node->Index() >= first) node->GetEdge() = edges[node->Index()];
+  }
+}
+
 void LowNode::ReleaseChildrenExceptOne(Move move) {
+  ClearHint();
   auto& ngc = NGC::Instance();
   // Stores node which will have to survive (or nullptr if it's not found).
   std::unique_ptr<ChildAndEdges> saved_node;

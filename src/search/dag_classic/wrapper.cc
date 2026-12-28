@@ -30,6 +30,7 @@
 #include "search/classic/params.h"
 #include "search/classic/stoppers/factory.h"
 #include "search/dag_classic/search.h"
+#include "search/duo.h"
 #include "search/register.h"
 #include "search/search.h"
 #include "utils/numa.h"
@@ -128,6 +129,7 @@ void DagClassicSearch::NewGame() {
   LCTRACE_FUNCTION_SCOPE;
   LOGFILE << "New game.";
   search_.reset();
+  duo::Partner::Get().NewGame();
   tt_.Clear();
   tree_.reset();
   time_manager_ = classic::MakeTimeManager(*options_);
@@ -168,6 +170,7 @@ void DagClassicSearch::StartSearch(const GoParams& params) {
   // The previous search should stop using shared state before the new search
   // starts using it.
   search_.reset();
+  duo::Partner::Get().StartSearch(*options_);
   search_ = std::make_unique<Search>(
       search_cached_state_, *tree_, backend_, std::move(forwarder),
       StringsToMovelist(params.searchmoves, tree_->HeadPosition().GetBoard()),
@@ -191,6 +194,7 @@ class DagClassicSearchFactory : public SearchFactory {
     parser->Add<IntOption>(kThreadsOptionId, 0, 128) = 0;
     parser->Add<IntOption>(kHashId, 0, 10000) = 50;
     SearchParams::Populate(parser);
+    duo::Partner::PopulateOptions(parser);
     classic::PopulateTimeManagementOptions(classic::RunType::kUci, parser);
 
     parser->Add<ButtonOption>(kClearTree);

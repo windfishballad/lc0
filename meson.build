@@ -214,6 +214,7 @@ files += [
   'src/search/classic/stoppers/stoppers.cc',
   'src/search/classic/stoppers/timemgr.cc',
   'src/search/classic/wrapper.cc',
+  'src/search/duo.cc',
   'src/search/register.cc',
   'src/selfplay/game.cc',
   'src/selfplay/loop.cc',
@@ -1248,6 +1249,11 @@ if get_option('gtest')
     include_directories: includes, link_with: lc0_lib,
     dependencies: [gtest] + deps
   ), args: '--gtest_output=xml:blend.xml', timeout: 90)
+
+  test('DuoTest',
+    executable('duo_test', 'src/search/duo_test.cc', 'src/search/duo.cc',
+    include_directories: includes, link_with: lc0_lib, dependencies: [gtest] + deps
+  ), args: '--gtest_output=xml:duo.xml', timeout: 90)
 
   test('EngineTest',
     executable('engine_test', 'src/engine_test.cc', 'src/engine.cc',

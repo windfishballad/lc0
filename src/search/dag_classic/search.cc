@@ -42,6 +42,7 @@
 
 #include "rmob/rmob.h"
 #include "search/dag_classic/node.h"
+#include "search/duo.h"
 #include "utils/fastmath.h"
 #include "utils/numa.h"
 #include "utils/random.h"
@@ -1551,6 +1552,11 @@ void Search::MaybeTriggerStop(const classic::IterationStats& stats,
     SendUciInfo(stats);
     EnsureBestMoveKnown();
     SendMovesStats();
+    if (const auto& partner = duo::Partner::Get(); partner.active()) {
+      std::vector<ThinkingInfo> infos(1);
+      infos[0].comment = partner.GetStats();
+      uci_responder_->OutputThinkingInfo(&infos);
+    }
     BestMoveInfo info(final_bestmove_, final_pondermove_);
     uci_responder_->OutputBestMove(&info);
     stopper_->OnSearchDone(stats);
@@ -2867,6 +2873,14 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
           ComputeCpuct(params_, node->GetTotalVisits(), is_root_node);
       const float puct_mult =
           cpuct * std::sqrt(std::max(node->GetChildrenVisits(), 1.0f));
+      // The move of the other engine gets a part of the policy.
+      const int hint = node->GetLowNode()->GetHintIndex();
+      const float hint_p =
+          hint == LowNode::kNoHint
+              ? 0.0f
+              : duo::Partner::Get().PolicyPart(node->GetLowNode()->GetHintDepth(),
+                                               node->GetTotalVisits());
+      std::array<float, kMaxMovesInPosition> current_p;
       int cache_filled_idx = -1;
       int parent_max_limit = max_limit;
       int collision_left = cur_limit;
@@ -2892,8 +2906,23 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
           float nstarted = current_nstarted[idx];
           const float util = current_util[idx];
           if (idx > cache_filled_idx) {
+            current_p[idx] = cur_iters[idx].GetP();
+            if (hint_p > 0.0f) {
+              current_p[idx] *= 1.0f - hint_p;
+              if (idx == hint) {
+                current_p[idx] += hint_p;
+                // Nodes are created in the order of the edges, so this one must
+                // not be behind the next one.
+                if (idx + 1 < max_needed) {
+                  current_p[idx] =
+                      std::max(current_p[idx],
+                               (1.0f - hint_p) *
+                                   (cur_iters[idx].edge() + 1)->GetP());
+                }
+              }
+            }
             current_score[idx] =
-                cur_iters[idx].GetP() * puct_mult / (1.0f + nstarted) + util;
+                current_p[idx] * puct_mult / (1.0f + nstarted) + util;
             cache_filled_idx++;
           }
           if (is_root_node) {
@@ -2941,7 +2970,7 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
           if (best_without_u < second_best) {
             const auto n1 = current_nstarted[best_idx] + 1.0f;
             estimated_visits_to_change_best = static_cast<int>(
-                std::max(1.0f, std::min(cur_iters[best_idx].GetP() * puct_mult /
+                std::max(1.0f, std::min(current_p[best_idx] * puct_mult /
                                                 (second_best - best_without_u) -
                                             n1 + 1.0f,
                                         1e9f)));
@@ -2970,7 +2999,7 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
           Node* child_node = best_edge.GetOrSpawnNode(/* parent */ node);
           child_node->IncrementNInFlight(new_visits);
           current_nstarted[best_idx] += new_visits;
-          current_score[best_idx] = cur_iters[best_idx].GetP() * puct_mult /
+          current_score[best_idx] = current_p[best_idx] * puct_mult /
                                         (1 + current_nstarted[best_idx]) +
                                     current_util[best_idx];
           continue;
@@ -2994,7 +3023,7 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
             child_node->IncrementNInFlight(new_visits);
             current_nstarted[best_idx] += new_visits;
           }
-          current_score[best_idx] = cur_iters[best_idx].GetP() * puct_mult /
+          current_score[best_idx] = current_p[best_idx] * puct_mult /
                                         (1.0f + current_nstarted[best_idx]) +
                                     current_util[best_idx];
         } else {
@@ -3317,6 +3346,9 @@ void SearchWorker::ExtendNode(NodeToProcess& picked_node,
     if (tb_info.kind == rmob::TablebaseInfo::kRange) {
       new_node->SetBounds(tb_info.lower, tb_info.upper);
     }
+    if (auto& partner = duo::Partner::Get(); partner.active()) {
+      new_node->SetDuoKey(partner.NewPosition(history.Last(), legal_moves));
+    }
     bool inserted;
     std::tie(entry, inserted) =
         search_->tt_->Emplace(hash, std::move(new_node));
@@ -3387,6 +3419,23 @@ void SearchWorker::RunNNComputation() {
 
 // 5. Retrieve NN computations (and terminal values) into nodes.
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+namespace {
+
+// Remembers the move of the other engine, if there is one.
+void SetDuoHint(LowNode& node, const std::optional<duo::SfEntry>& entry) {
+  if (!entry) return;
+  const bool black_to_move = node.GetDuoKey() & 1;
+  const EdgeIterator edges = node.GetEdges();
+  for (int i = 0; i < node.GetNumEdges(); ++i) {
+    if (duo::EncodeMove(edges[i].GetMove(), black_to_move) == entry->move) {
+      node.SetHint(i, entry->depth);
+      return;
+    }
+  }
+}
+
+}  // namespace
+
 void SearchWorker::FetchSingleNodeResult(const NodeToProcess* node_to_process,
                                          const BackupPath& path) {
   assert(node_to_process->nn_queried);
@@ -3436,6 +3485,24 @@ void SearchWorker::FetchSingleNodeResult(const NodeToProcess* node_to_process,
   rmob::ClampToBounds(lower, upper, &eval.q);
   low_node->SetNNEval(&eval);
   low_node->SortEdges();
+  if (auto& partner = duo::Partner::Get();
+      low_node->GetDuoKey() && partner.active()) {
+    // Before the hint, which changes the order.
+    if (partner.WantsUpdate(0.0, 1.0)) {
+      std::array<duo::Partner::Child, duo::kMoves> children;
+      const size_t count =
+          std::min<size_t>(low_node->GetNumEdges(), children.size());
+      for (size_t i = 0; i < count; ++i) {
+        const Edge& edge = low_node->GetEdges()[i];
+        children[i] = {edge.GetMove(), 0.0f, edge.GetP()};
+      }
+      partner.Publish(low_node->GetDuoKey(), 1.0f, eval.q,
+                      {children.data(), count});
+    }
+    if (partner.gives_policy()) {
+      SetDuoHint(*low_node, partner.GetHint(low_node->GetDuoKey()));
+    }
+  }
 
   // Add Dirichlet noise if enabled and at root.
   if (params_.GetNoiseEpsilon() && node == search_->root_node_) {
@@ -3570,6 +3637,37 @@ bool SearchWorker::MaybeAdjustForTerminalOrTransposition(
 
   return true;
 }
+
+namespace {
+
+// Tells Stockfish about the node, if it has enough new visits. The node must be
+// locked.
+void UpdateDuo(LowNode& node, double new_visits) {
+  auto& partner = duo::Partner::Get();
+  const double visits = node.GetWeight();
+  if (!partner.WantsUpdate(visits - new_visits, visits)) return;
+  std::array<duo::Partner::Child, 256> children;
+  size_t count = 0;
+  for (const Node* child :
+       VisitedNode_Iterator<true>(&node)) {
+    children[count++] = {child->GetMove(), child->GetN(), child->GetP()};
+  }
+  // Then the moves which the policy prefers.
+  const EdgeIterator edges = node.GetEdges();
+  for (int i = 0, more = 0; i < node.GetNumEdges() && more < duo::kMoves; ++i) {
+    const Move move = edges[i].GetMove();
+    if (std::any_of(children.begin(), children.begin() + count,
+                    [&](const auto& c) { return c.move == move; })) {
+      continue;
+    }
+    children[count++] = {move, 0.0f, edges[i].GetP()};
+    ++more;
+  }
+  SetDuoHint(node, partner.Update(node.GetDuoKey(), visits, node.GetWL(),
+                                  {children.data(), count}));
+}
+
+}  // namespace
 
 // Use information from terminal status or low node to update node and node's
 // parent low node and so on until the root is reached. Low node may become a
@@ -3720,6 +3818,7 @@ SearchWorker::BackupUpdateResults SearchWorker::DoBackupUpdateSingleNode(
       pl->AdjustForTerminal(v_delta, d_delta, m_delta, divisor, weight_to_fix);
     }
     if (pl->HasBounds()) pl->ClampToBounds();
+    if (pl->GetDuoKey()) UpdateDuo(*pl, avg_weight);
 
     // Try setting parent bounds except the root or those already terminal.
     update_parent_bounds = update_parent_bounds && p != search_->root_node_ &&
