@@ -175,6 +175,19 @@ BaseSearchParams::WDLRescaleParams SimplifiedWDLRescaleParams(
 }
 }  // namespace
 
+WDLSharpening GetWDLSharpening(const OptionsDict& options) {
+  using Params = BaseSearchParams;
+  if (!options.Exists<float>(Params::kWDLCalibrationEloId)) return {};
+  const float elo = options.Get<float>(Params::kWDLCalibrationEloId);
+  const float reference = options.Get<float>(Params::kWDLDrawRateReferenceId);
+  const auto params =
+      elo == 0.0f ? AccurateWDLRescaleParams(
+                        0.0f, options.Get<float>(Params::kWDLDrawRateTargetId),
+                        reference, 0.0f, 0.0f, 0.0f)
+                  : SimplifiedWDLRescaleParams(0.0f, reference, elo, 0.0f, 0.0f);
+  return {params.ratio, options.Get<float>(Params::kWDLMaxSId)};
+}
+
 const OptionId BaseSearchParams::kMiniBatchSizeId{
     "minibatch-size", "MinibatchSize",
     "How many positions the engine tries to batch together for parallel NN "

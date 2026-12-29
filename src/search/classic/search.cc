@@ -191,7 +191,7 @@ Search::Search(const NodeTree& tree, Backend* backend,
       // For infinite search disable contempt, only "white"/"black" make sense.
       contempt_mode_ = ContemptMode::NONE;
       // Issue a warning only if contempt mode would have an effect.
-      if (params_.GetWDLRescaleDiff() != 0.0f) {
+      if (WDLRescaleDiff() != 0.0f) {
         std::vector<ThinkingInfo> info(1);
         info.back().comment =
             "WARNING: Contempt mode set to 'disable' as 'play' not supported "
@@ -324,7 +324,7 @@ void Search::SendUciInfo() REQUIRES(nodes_mutex_) REQUIRES(counters_mutex_) {
     auto wl = edge.GetWL(default_wl);
     auto d = edge.GetD(default_d);
     float mu_uci = 0.0f;
-    if (score_type == "WDL_mu" || (params_.GetWDLRescaleDiff() != 0.0f &&
+    if (score_type == "WDL_mu" || (WDLRescaleDiff() != 0.0f &&
                                    contempt_mode_ != ContemptMode::NONE)) {
       auto sign = ((contempt_mode_ == ContemptMode::BLACK) ==
                    played_history_.IsBlackToMove())
@@ -332,18 +332,18 @@ void Search::SendUciInfo() REQUIRES(nodes_mutex_) REQUIRES(counters_mutex_) {
                       : -1.0f;
       auto wl_copy = wl, d_copy = d;
       mu_uci = WDLRescale(
-          wl_copy, d_copy, params_.GetWDLRescaleRatio(),
+          wl_copy, d_copy, WDLRescaleRatio(),
 
           contempt_mode_ == ContemptMode::NONE
               ? 0
-              : params_.GetWDLRescaleDiff() * params_.GetWDLEvalObjectivity(),
+              : WDLRescaleDiff() * params_.GetWDLEvalObjectivity(),
           sign, true, params_.GetWDLMaxS(), true);
-      if (params_.GetWDLRescaleDiff() != 0.0f &&
+      if (WDLRescaleDiff() != 0.0f &&
           contempt_mode_ != ContemptMode::NONE &&
           params_.GetWDLEvalObjectivity() != 0.0f) {
         WDLRescale(
-            wl, d, params_.GetWDLRescaleRatio(),
-            params_.GetWDLRescaleDiff() * params_.GetWDLEvalObjectivity(), sign,
+            wl, d, WDLRescaleRatio(),
+            WDLRescaleDiff() * params_.GetWDLEvalObjectivity(), sign,
             true, params_.GetWDLMaxS());
       }
     }
@@ -526,10 +526,10 @@ std::vector<std::string> Search::GetVerboseStats(const Node* node) const {
                                 ? 1.0f
                                 : -1.0f;
       WDLRescale(
-          wl, d, params_.GetWDLRescaleRatio(),
+          wl, d, WDLRescaleRatio(),
           contempt_mode_ == ContemptMode::NONE
               ? 0
-              : params_.GetWDLRescaleDiff() * params_.GetWDLEvalObjectivity(),
+              : WDLRescaleDiff() * params_.GetWDLEvalObjectivity(),
           is_perspective, true, params_.GetWDLMaxS());
       print(oss, "(WL: ", wl, ") ", 8, 5);
       print(oss, "(D: ", d, ") ", 5, 3);
@@ -2227,18 +2227,18 @@ void SearchWorker::FetchSingleNodeResult(NodeToProcess* node_to_process) {
   node_to_process->eval->q = -node_to_process->eval->q;
   // For NN results, we need to populate policy as well as value.
   // First the value...
-  if (params_.GetWDLRescaleRatio() != 1.0f ||
-      (params_.GetWDLRescaleDiff() != 0.0f &&
+  if (search_->WDLRescaleRatio() != 1.0f ||
+      (search_->WDLRescaleDiff() != 0.0f &&
        search_->contempt_mode_ != ContemptMode::NONE)) {
     // Check whether root moves are from the set perspective.
     bool root_stm = (search_->contempt_mode_ == ContemptMode::BLACK) ==
                     search_->played_history_.Last().IsBlackToMove();
     auto sign = (root_stm ^ (node_to_process->depth & 1)) ? 1.0f : -1.0f;
     WDLRescale(node_to_process->eval->q, node_to_process->eval->d,
-               params_.GetWDLRescaleRatio(),
+               search_->WDLRescaleRatio(),
                search_->contempt_mode_ == ContemptMode::NONE
                    ? 0
-                   : params_.GetWDLRescaleDiff(),
+                   : search_->WDLRescaleDiff(),
                sign, false, params_.GetWDLMaxS());
   }
   const auto [lower, upper] = node->GetBounds();
