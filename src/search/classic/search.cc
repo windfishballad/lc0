@@ -282,7 +282,9 @@ inline double WDLRescale(float& v, float& d, float wdl_rescale_ratio,
 void Search::SendUciInfo() REQUIRES(nodes_mutex_) REQUIRES(counters_mutex_) {
   const auto max_pv = params_.GetMultiPv();
   const auto edges = GetBestChildrenNoTemperature(root_node_, max_pv, 0);
-  const auto score_type = params_.GetScoreType();
+  auto score_type = params_.GetScoreType();
+  // WDL_mu comes from the share of draws, and with a komi there may be none.
+  if (score_type == "WDL_mu" && rmob::Komi() != 0) score_type = "centipawn";
   const auto per_pv_counters = params_.GetPerPvCounters();
   const auto draw_score = GetDrawScore(false);
 

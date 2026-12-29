@@ -42,13 +42,17 @@
 
 namespace lczero {
 
-void BlendResults(const BlendWeights& weights, const EvalResult& rmob, float g,
+void BlendResults(const BlendWeights& weights, const EvalResult& rmob,
+                  const rmob::WithoutMate& without_mate, bool has_komi,
                   const EvalResultPtr& main) {
   if (main.q && main.d) {
     // More than a win is not possible.
-    const float draw = std::clamp(weights.draw * g, -1.0f, 1.0f);
-    const float q = *main.q + *main.d * draw;
-    const float d = *main.d * (1.0f - std::abs(draw));
+    const float value =
+        has_komi ? without_mate.value
+                 : std::clamp(weights.draw * without_mate.value, -1.0f, 1.0f);
+    const float q = *main.q + *main.d * value;
+    const float d =
+        *main.d * (has_komi ? without_mate.draw : 1.0f - std::abs(value));
     *main.q = std::lerp(q, rmob.q, weights.value);
     *main.d = std::lerp(d, rmob.d, weights.value);
   }
@@ -66,10 +70,11 @@ class Blend : public Backend {
       : main_backend_(
             options.Get<std::string>(SharedBackendParams::kBackendId)),
         rmob_backend_(RmobBackendName(options)) {
-    main_ = BackendManager::Get()->CreateFromName(main_backend_, options);
+    main_ = AddKomi(BackendManager::Get()->CreateFromName(main_backend_, options));
     OptionsDict rmob_options(&options);
     SetRmobOptions(&rmob_options);
-    rmob_ = BackendManager::Get()->CreateFromName(rmob_backend_, rmob_options);
+    rmob_ = AddKomi(
+        BackendManager::Get()->CreateFromName(rmob_backend_, rmob_options));
     attributes_ = main_->GetAttributes();
     const BackendAttributes rmob = rmob_->GetAttributes();
     if (!attributes_.has_wdl || !rmob.has_wdl) {
@@ -79,6 +84,7 @@ class Blend : public Backend {
       CERR << "The reset mobility network has no score head: "
               "RmobDrawWeight has no effect.";
     }
+    has_scores_ = rmob.has_accrual_input;
     attributes_.has_accrual_input |= rmob.has_accrual_input;
     attributes_.runs_on_cpu &= rmob.runs_on_cpu;
     attributes_.maximum_batch_size =
@@ -143,6 +149,7 @@ class Blend : public Backend {
   std::unique_ptr<Backend> main_;
   std::unique_ptr<Backend> rmob_;
   BackendAttributes attributes_;
+  bool has_scores_;
   BlendWeights weights_;
 
   friend class BlendComputation;
@@ -175,7 +182,10 @@ class BlendComputation : public BackendComputation {
     entry.rmob.p.resize(result.p.size());
     main_->AddInput(pos, entry.result);
     EvalResultPtr rmob = entry.rmob.AsPtr();
-    rmob.g = &entry.g;
+    if (blend_->has_scores_) {
+      entry.komi = rmob::KomiToMove(pos.pos.back());
+      rmob.scores = entry.scores;
+    }
     rmob_->AddInput(pos, rmob);
     return ENQUEUED_FOR_EVAL;
   }
@@ -190,7 +200,11 @@ class BlendComputation : public BackendComputation {
     callback(ComputationEvent::FIRST_BACKEND_IDLE);
     if (!use_rmob_) return;
     for (Entry& entry : entries_) {
-      BlendResults(blend_->weights_, entry.rmob, entry.g, entry.result);
+      const auto without_mate =
+          blend_->has_scores_ ? rmob::ScoresWithoutMate(entry.scores, entry.komi)
+                              : rmob::WithoutMate{};
+      BlendResults(blend_->weights_, entry.rmob, without_mate,
+                   entry.komi != 0, entry.result);
     }
   }
 
@@ -198,7 +212,8 @@ class BlendComputation : public BackendComputation {
   struct Entry {
     EvalResultPtr result;
     EvalResult rmob = {};
-    float g = 0.0f;
+    float scores[rmob::kScoreClasses];
+    int komi = 0;  // For the side to move.
     float q;
     float d;
   };
@@ -214,7 +229,75 @@ std::unique_ptr<BackendComputation> Blend::CreateComputation() {
   return std::make_unique<BlendComputation>(this);
 }
 
+class KomiComputation : public BackendComputation {
+ public:
+  KomiComputation(std::unique_ptr<BackendComputation> wrapped, int max_batch)
+      : wrapped_(std::move(wrapped)), entries_(max_batch) {}
+
+  size_t UsedBatchSize() const override { return wrapped_->UsedBatchSize(); }
+
+  AddInputResult AddInput(const EvalPosition& pos,
+                          EvalResultPtr result) override {
+    Entry& entry = entries_[entries_.emplace_back()];
+    entry.komi = rmob::KomiToMove(pos.pos.back());
+    if (!result.scores) result.scores = entry.scores;
+    entry.result = result;
+    return wrapped_->AddInput(pos, result);
+  }
+
+  void ComputeBlocking(ComputationCallback callback) override {
+    wrapped_->ComputeBlocking(callback);
+    for (const Entry& entry : entries_) {
+      float w, d, l;
+      rmob::ScoresToWDL(entry.result.scores, true, entry.komi, &w, &d, &l);
+      if (entry.result.q) *entry.result.q = w - l;
+      if (entry.result.d) *entry.result.d = d;
+    }
+  }
+
+ private:
+  struct Entry {
+    EvalResultPtr result;
+    float scores[rmob::kScoreClasses];
+    int komi;  // For the side to move.
+  };
+
+  std::unique_ptr<BackendComputation> wrapped_;
+  AtomicVector<Entry> entries_;
+};
+
+class KomiBackend : public Backend {
+ public:
+  explicit KomiBackend(std::unique_ptr<Backend> wrapped)
+      : wrapped_(std::move(wrapped)) {}
+
+  BackendAttributes GetAttributes() const override {
+    return wrapped_->GetAttributes();
+  }
+  std::unique_ptr<BackendComputation> CreateComputation() override {
+    auto computation = wrapped_->CreateComputation();
+    if (rmob::Komi() == 0) return computation;
+    return std::make_unique<KomiComputation>(
+        std::move(computation), wrapped_->GetAttributes().maximum_batch_size);
+  }
+  UpdateConfigurationResult UpdateConfiguration(
+      const OptionsDict& options) override {
+    return wrapped_->UpdateConfiguration(options);
+  }
+  bool IsSameConfiguration(const OptionsDict& options) const override {
+    return wrapped_->IsSameConfiguration(options);
+  }
+
+ private:
+  std::unique_ptr<Backend> wrapped_;
+};
+
 }  // namespace
+
+std::unique_ptr<Backend> AddKomi(std::unique_ptr<Backend> backend) {
+  if (!backend->GetAttributes().has_accrual_input) return backend;
+  return std::make_unique<KomiBackend>(std::move(backend));
+}
 
 std::unique_ptr<Backend> CreateBlend(const OptionsDict& options) {
   return std::make_unique<Blend>(options);

@@ -122,7 +122,7 @@ TEST(Rmob, ScoreClasses) {
     float p[rmob::kScoreClasses] = {};
     p[c] = 1.0f;
     float w, d, l;
-    rmob::ScoresToWDL(p, true, &w, &d, &l);
+    rmob::ScoresToWDL(p, true, 0, &w, &d, &l);
     const float wl = c == rmob::kNoScoreClass ? 0.0f : rmob::ScoreOutcome(score, false).wl;
     EXPECT_FLOAT_EQ(w - l, wl) << score;
     EXPECT_FLOAT_EQ(d, 1.0f - std::abs(wl)) << score;
@@ -168,16 +168,39 @@ TEST(Rmob, ParseKomi) {
   }
 }
 
+TEST(Rmob, ScoresWithKomi) {
+  // Each class alone has the result of its score with the rules of the search.
+  for (int komi = -23; komi <= 23; ++komi) {
+    if (komi == 0) continue;
+    rmob::Configure(true, 6, komi);
+    for (const char* fen : {"4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+                            "4k3/8/8/8/8/8/8/4K3 b - - 0 1"}) {
+      const Position pos = Position::FromFen(fen);
+      for (int score = -rmob::kScoreMate; score <= rmob::kScoreMate; ++score) {
+        float p[rmob::kScoreClasses] = {};
+        p[rmob::ScoreClass(score)] = 1.0f;
+        float w, d, l;
+        rmob::ScoresToWDL(p, true, rmob::KomiToMove(pos), &w, &d, &l);
+        // From the side to move, as the score is.
+        const float wl = rmob::ScoreOutcome(score, pos.IsBlackToMove()).wl;
+        EXPECT_EQ(w - l, wl) << fen << " komi " << komi << " score " << score;
+        EXPECT_EQ(d, wl == 0.0f ? 1.0f : 0.0f);
+      }
+    }
+  }
+  rmob::Configure(false, 0, 0);
+}
+
 TEST(Rmob, DrawsAreEqualInNormalChess) {
   // A mate, a stalemate, G1 conceded, and other draws.
   float p[rmob::kScoreClasses] = {0.1f, 0.4f};
   p[22] = 0.2f;
   p[rmob::kNoScoreClass] = 0.3f;
   float w, d, l;
-  rmob::ScoresToWDL(p, true, &w, &d, &l);
+  rmob::ScoresToWDL(p, true, 0, &w, &d, &l);
   EXPECT_NEAR(w, 0.3f, 1e-6);
   EXPECT_NEAR(l, 0.05f, 1e-6);
-  rmob::ScoresToWDL(p, false, &w, &d, &l);
+  rmob::ScoresToWDL(p, false, 0, &w, &d, &l);
   EXPECT_NEAR(w, 0.1f, 1e-6);
   EXPECT_NEAR(d, 0.9f, 1e-6);
   EXPECT_EQ(l, 0.0f);

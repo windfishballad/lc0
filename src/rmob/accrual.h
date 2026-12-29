@@ -78,40 +78,69 @@ constexpr int ScoreClass(int score) {
   return score > 0 ? twice_g : kScoreClasses - 1 - twice_g;
 }
 
+// What a class is worth for the side to move, from -1 to 1: 2^(-2G) for a score.
+// With a komi it is won, equal or lost. @komi is in quarters of G: if it is
+// positive the side to move has to secure better, if it is negative the other
+// side has to, and 0 is no komi. The scores of the class of G6 or more are not
+// known: from a komi of G6 they are worth 0, below it they are not enough.
+constexpr float ScoreClassValue(int score_class, int komi) {
+  if (score_class > kNoScoreClass) {
+    return -ScoreClassValue(kScoreClasses - 1 - score_class, -komi);
+  }
+  if (score_class == 0) return 1.0f;  // Mate, whatever the komi is.
+  if (komi == 0) {
+    return score_class == kNoScoreClass ? 0.0f : 1.0f / (1 << score_class);
+  }
+  // The side which doesn't have to secure anything wins with any score.
+  if (score_class == kNoScoreClass) {
+    if (komi >= 2 * kNoScoreClass || komi <= -2 * kNoScoreClass) return 0.0f;
+    return komi > 0 ? -1.0f : 1.0f;
+  }
+  if (komi < 0) return 1.0f;
+  const int g = 2 * score_class;
+  return g < komi ? 1.0f : g == komi ? 0.0f : -1.0f;
+}
+
 // Turns the probabilities of the classes into a WDL with the value of the
 // scores: a score is worth W = 2^(-2G) and D for the rest. In normal chess
 // (@active is false) only the mates count, everything else is a draw.
 template <typename T>
-void ScoresToWDL(const T* probabilities, bool active, float* w, float* d,
-                 float* l) {
+void ScoresToWDL(const T* probabilities, bool active, int komi, float* w,
+                 float* d, float* l) {
   *w = *l = 0.0f;
-  float total = probabilities[kNoScoreClass];
-  float value = 1.0f;
-  for (int i = 0; i < kNoScoreClass; ++i, value *= 0.5f) {
-    const float ours = probabilities[i];
-    const float theirs = probabilities[kScoreClasses - 1 - i];
-    if (active || i == 0) {
-      *w += value * ours;
-      *l += value * theirs;
-    }
-    total += ours + theirs;
+  float total = 0.0f;
+  for (int i = 0; i < kScoreClasses; ++i) {
+    const float p = probabilities[i];
+    total += p;
+    if (!active && i != 0 && i != kScoreClasses - 1) continue;
+    const float value = ScoreClassValue(i, komi);
+    if (value > 0.0f) *w += value * p;
+    if (value < 0.0f) *l -= value * p;
   }
   *d = total - *w - *l;
 }
 
-// What the scores are worth on average in the games without a mate.
+// What the scores are worth on average in the games without a mate, and how
+// much of them is still a draw.
+struct WithoutMate {
+  float value = 0.0f;
+  float draw = 1.0f;
+};
+
 template <typename T>
-float ValueWithoutMate(const T* probabilities) {
-  float total = probabilities[kNoScoreClass];
-  float sum = 0.0f;
-  float value = 0.5f;
-  for (int i = 1; i < kNoScoreClass; ++i, value *= 0.5f) {
-    const float ours = probabilities[i];
-    const float theirs = probabilities[kScoreClasses - 1 - i];
-    sum += value * (ours - theirs);
-    total += ours + theirs;
+WithoutMate ScoresWithoutMate(const T* probabilities, int komi) {
+  float total = 0.0f;
+  float value = 0.0f;
+  float decided = 0.0f;
+  for (int i = 1; i < kScoreClasses - 1; ++i) {
+    const float p = probabilities[i];
+    const float v = ScoreClassValue(i, komi);
+    total += p;
+    value += v * p;
+    decided += (v < 0.0f ? -v : v) * p;
   }
-  return total > 1e-6f ? sum / total : 0.0f;
+  if (total <= 1e-6f) return {};
+  return {value / total, 1.0f - decided / total};
 }
 
 // The accrual as an input of a network: 1 is a mate, 0 is G6 or nothing.

@@ -40,7 +40,7 @@ EvalResult Blended(const BlendWeights& weights, float g) {
   EvalResult main{.q = 0.3f, .d = 0.5f, .m = 40.0f, .e = 0.0f, .p = {0.8f, 0.2f}};
   const EvalResult rmob{
       .q = -0.1f, .d = 0.6f, .m = 9.0f, .e = 0.0f, .p = {0.4f, 0.6f}};
-  BlendResults(weights, rmob, g, main.AsPtr());
+  BlendResults(weights, rmob, {.value = g}, false, main.AsPtr());
   return main;
 }
 
@@ -82,17 +82,44 @@ TEST(Blend, StaysAProbability) {
 
 TEST(Blend, ValueWithoutMate) {
   std::vector<float> p(rmob::kScoreClasses, 0.0f);
-  EXPECT_EQ(rmob::ValueWithoutMate(p.data()), 0.0f);
+  EXPECT_EQ(rmob::ScoresWithoutMate(p.data(), 0).value, 0.0f);
   p[0] = 0.5f;                       // Mate.
   p[rmob::kScoreClasses - 1] = 0.1f;  // Mated.
   p[1] = 0.1f;                       // Stalemate, 1/2.
   p[rmob::kScoreClasses - 1 - 2] = 0.1f;  // G1 conceded, -1/4.
   p[rmob::kNoScoreClass] = 0.2f;
-  EXPECT_NEAR(rmob::ValueWithoutMate(p.data()), (0.05 - 0.025) / 0.4, 1e-6);
+  EXPECT_NEAR(rmob::ScoresWithoutMate(p.data(), 0).value, (0.05 - 0.025) / 0.4, 1e-6);
   // The same value as the WDL, split between the mates and the rest.
   float w, d, l;
-  rmob::ScoresToWDL(p.data(), true, &w, &d, &l);
-  EXPECT_NEAR(w - l, 0.4 + 0.4 * rmob::ValueWithoutMate(p.data()), 1e-6);
+  rmob::ScoresToWDL(p.data(), true, 0, &w, &d, &l);
+  EXPECT_NEAR(w - l, 0.4 + 0.4 * rmob::ScoresWithoutMate(p.data(), 0).value, 1e-6);
+}
+
+TEST(Blend, Komi) {
+  std::vector<float> p(rmob::kScoreClasses, 0.0f);
+  p[0] = 0.5f;   // Mate, only for the network of the scores.
+  p[1] = 0.1f;   // Stalemate.
+  p[4] = 0.05f;  // G2.
+  p[7] = 0.15f;  // G3.5.
+  p[rmob::kNoScoreClass] = 0.1f;
+  p[rmob::kScoreClasses - 1 - 2] = 0.1f;  // G1 conceded.
+  auto blended = [&](int komi) {
+    EvalResult main{.q = 0.3f, .d = 0.6f, .m = 0.0f, .e = 0.0f, .p = {}};
+    BlendResults({0.0f, 0.0f, 0.5f}, EvalResult{},
+                 rmob::ScoresWithoutMate(p.data(), komi), true, main.AsPtr());
+    return main;
+  };
+  // Komi 2.25 to give: better in 0.3 of the 1/2 without a mate, worse in 0.7.
+  EXPECT_NEAR(blended(9).q, 0.3 + 0.6 * (0.3 - 0.7), 1e-6);
+  EXPECT_NEAR(blended(9).d, 0.0, 1e-6);
+  // Komi 3.5 is exactly one of the scores: 0.3 of draws.
+  EXPECT_NEAR(blended(14).q, 0.3 + 0.6 * (0.3 - 0.4), 1e-6);
+  EXPECT_NEAR(blended(14).d, 0.6 * 0.3, 1e-6);
+  // Only a mate is enough.
+  EXPECT_NEAR(blended(1).q, 0.3 - 0.6, 1e-6);
+  // The other side gives 0.75: it can't do better than G1.
+  EXPECT_NEAR(blended(-3).q, 0.3 + 0.6, 1e-6);
+  EXPECT_NEAR(blended(-5).q, 0.3 + 0.6 * (0.8 - 0.2), 1e-6);
 }
 
 }  // namespace
