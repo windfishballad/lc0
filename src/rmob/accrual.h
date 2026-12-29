@@ -52,7 +52,7 @@ constexpr int kDefaultTrackedMobility = 5;
 constexpr int kMaxTrackedMobility = 63;
 
 // Largest number of legal moves for which positions track the accrual. 0 if
-// there are no reset mobility tablebases: nothing is computed then.
+// it plays normal chess: nothing is computed then.
 inline std::atomic<int> g_tracked_mobility{0};
 inline int TrackedMobility() {
   return g_tracked_mobility.load(std::memory_order_relaxed);
@@ -79,17 +79,21 @@ constexpr int ScoreClass(int score) {
 }
 
 // Turns the probabilities of the classes into a WDL with the value of the
-// scores: a score is worth W = 2^(-2G) and D for the rest.
+// scores: a score is worth W = 2^(-2G) and D for the rest. In normal chess
+// (@active is false) only the mates count, everything else is a draw.
 template <typename T>
-void ScoresToWDL(const T* probabilities, float* w, float* d, float* l) {
+void ScoresToWDL(const T* probabilities, bool active, float* w, float* d,
+                 float* l) {
   *w = *l = 0.0f;
   float total = probabilities[kNoScoreClass];
   float value = 1.0f;
   for (int i = 0; i < kNoScoreClass; ++i, value *= 0.5f) {
     const float ours = probabilities[i];
     const float theirs = probabilities[kScoreClasses - 1 - i];
-    *w += value * ours;
-    *l += value * theirs;
+    if (active || i == 0) {
+      *w += value * ours;
+      *l += value * theirs;
+    }
     total += ours + theirs;
   }
   *d = total - *w - *l;

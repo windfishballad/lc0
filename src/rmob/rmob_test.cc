@@ -49,11 +49,11 @@ class RmobTablebaseTest : public ::testing::Test {
   void SetUp() override {
     if (!RmobPath()) GTEST_SKIP() << "LC0_TEST_RMOB_PATH is not set";
     ASSERT_GE(rmob::LoadTablebases(RmobPath()), 4);
-    rmob::Configure(4, 0);
+    rmob::Configure(true, 4, 0);
   }
   void TearDown() override {
     rmob::LoadTablebases("");
-    rmob::Configure(0, 0);
+    rmob::Configure(false, 0, 0);
   }
 };
 
@@ -122,7 +122,7 @@ TEST(Rmob, ScoreClasses) {
     float p[rmob::kScoreClasses] = {};
     p[c] = 1.0f;
     float w, d, l;
-    rmob::ScoresToWDL(p, &w, &d, &l);
+    rmob::ScoresToWDL(p, true, &w, &d, &l);
     const float wl = c == rmob::kNoScoreClass ? 0.0f : rmob::ScoreOutcome(score, false).wl;
     EXPECT_FLOAT_EQ(w - l, wl) << score;
     EXPECT_FLOAT_EQ(d, 1.0f - std::abs(wl)) << score;
@@ -168,6 +168,44 @@ TEST(Rmob, ParseKomi) {
   }
 }
 
+TEST(Rmob, DrawsAreEqualInNormalChess) {
+  // A mate, a stalemate, G1 conceded, and other draws.
+  float p[rmob::kScoreClasses] = {0.1f, 0.4f};
+  p[22] = 0.2f;
+  p[rmob::kNoScoreClass] = 0.3f;
+  float w, d, l;
+  rmob::ScoresToWDL(p, true, &w, &d, &l);
+  EXPECT_NEAR(w, 0.3f, 1e-6);
+  EXPECT_NEAR(l, 0.05f, 1e-6);
+  rmob::ScoresToWDL(p, false, &w, &d, &l);
+  EXPECT_NEAR(w, 0.1f, 1e-6);
+  EXPECT_NEAR(d, 0.9f, 1e-6);
+  EXPECT_EQ(l, 0.0f);
+}
+
+TEST(Rmob, ActiveWithoutTablebases) {
+  EXPECT_TRUE(rmob::Configure(true, 6, 0));
+  EXPECT_FALSE(rmob::Configure(true, 6, 0));
+  EXPECT_TRUE(rmob::IsActive());
+  EXPECT_EQ(rmob::Cardinality(), 0);
+  EXPECT_EQ(rmob::TrackedMobility(), rmob::kDefaultTrackedMobility);
+  const Position stalemate =
+      Position::FromFen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 90");
+  EXPECT_TRUE(rmob::HasRule50(stalemate));
+  EXPECT_EQ(rmob::StalematedOutcome(stalemate).wl, -0.5f);
+  EXPECT_EQ(rmob::MaxDrawWL(), 0.5f);
+  // The komi doesn't need them either.
+  EXPECT_TRUE(rmob::Configure(true, 6, 15));
+  EXPECT_EQ(rmob::Komi(), 15);
+  // Back to normal chess, where the komi has no meaning.
+  EXPECT_TRUE(rmob::Configure(false, 6, 15));
+  EXPECT_FALSE(rmob::IsActive());
+  EXPECT_EQ(rmob::Komi(), 0);
+  EXPECT_EQ(rmob::TrackedMobility(), 0);
+  EXPECT_EQ(rmob::StalematedOutcome(stalemate).wl, 0.0f);
+  EXPECT_EQ(rmob::MaxDrawWL(), 0.0f);
+}
+
 TEST(Rmob, NormalChessWithoutTablebases) {
   const Position pos = Position::FromFen("7k/5Q2/6K1/8/8/8/8/8 b - - 120 90");
   EXPECT_FALSE(rmob::IsActive());
@@ -198,7 +236,7 @@ TEST_F(RmobTablebaseTest, Outcomes) {
 
 TEST_F(RmobTablebaseTest, Komi) {
   auto result = [](int komi, int twice_g, bool black) {
-    rmob::Configure(4, komi);
+    rmob::Configure(true, 4, komi);
     return rmob::ScoreOutcome(rmob::kScoreMate - twice_g, black).result;
   };
   // Komi 3.75 and 3.5, then -3.5 with a score of Black.
@@ -244,6 +282,15 @@ TEST_F(RmobTablebaseTest, TerminalAndRange) {
   // A win is terminal.
   const auto syzygy_win = probe("8/8/8/2k5/8/8/3KQQ2/3r4 b - - 0 1");
   EXPECT_NE(syzygy_win.kind, rmob::TablebaseInfo::kUnknown);
+}
+
+TEST_F(RmobTablebaseTest, NormalChessDoesNotUseThem) {
+  rmob::Configure(false, 4, 0);
+  const Position kings = Position::FromFen("8/8/8/2k5/8/8/3K4/8 w - - 0 1");
+  EXPECT_EQ(rmob::Cardinality(), 0);
+  EXPECT_TRUE(rmob::HasRule50(kings));
+  EXPECT_EQ(rmob::ProbeTablebases(kings, nullptr).kind,
+            rmob::TablebaseInfo::kUnknown);
 }
 
 TEST_F(RmobTablebaseTest, RankRootMoves) {

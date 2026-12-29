@@ -38,7 +38,7 @@ TEST(Duo, KeysOfGames) {
   if (const char* tables = std::getenv("LC0_TEST_RMOB_PATH")) {
     const char* komi = std::getenv("LC0_TEST_DUO_KOMI");
     ASSERT_GT(rmob::LoadTablebases(tables), 0);
-    rmob::Configure(6, komi ? std::atoi(komi) : 0);
+    rmob::Configure(true, 6, komi ? std::atoi(komi) : 0);
   }
   std::string fen, moves, keys;
   int count = 0;

@@ -67,8 +67,8 @@ const OptionId SharedBackendParams::kNNCacheSizeId{
 const OptionId SharedBackendParams::kRmobWeightsId{
     "rmob-weights", "RmobWeightsFile",
     "Weights of a second network, trained for reset mobility. Its policy and "
-    "its value are blended with those of the main network. Empty: only the "
-    "main network."};
+    "its value are blended with those of the main network, when it plays for "
+    "reset mobility. Empty: only the main network."};
 const OptionId SharedBackendParams::kRmobBackendId{
     "rmob-backend", "RmobBackend",
     "Backend of the reset mobility network. Empty: the same as the main one."};

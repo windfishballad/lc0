@@ -41,6 +41,7 @@ namespace {
 constexpr int kKomiMateOnly = 1;
 
 int max_cardinality = 0;
+std::atomic<bool> active_in_use{false};
 std::atomic<int> cardinality{0};
 std::atomic<int> komi_in_use{0};
 
@@ -117,19 +118,24 @@ int LoadTablebases(const std::string& paths) {
   return max_cardinality;
 }
 
-bool Configure(int probe_limit, int komi) {
-  const int new_cardinality = std::min(probe_limit, max_cardinality);
-  if (new_cardinality == 0) komi = 0;
-  const bool changed = new_cardinality != cardinality || komi != komi_in_use;
+bool Configure(bool active, int probe_limit, int komi) {
+  const int new_cardinality =
+      active ? std::min(probe_limit, max_cardinality) : 0;
+  if (!active) komi = 0;
+  const bool changed = active != active_in_use ||
+                       new_cardinality != cardinality || komi != komi_in_use;
+  active_in_use = active;
   cardinality = new_cardinality;
   komi_in_use = komi;
   // With a komi, only the accruals which don't lose for the side which gives it
   // matter: none if the komi is less than G1.
-  g_tracked_mobility = new_cardinality == 0 ? 0
-                       : komi == 0          ? kDefaultTrackedMobility
-                                            : std::abs(komi) / 4;
+  g_tracked_mobility = !active     ? 0
+                       : komi == 0 ? kDefaultTrackedMobility
+                                   : std::abs(komi) / 4;
   return changed;
 }
+
+bool IsActive() { return active_in_use.load(std::memory_order_relaxed); }
 
 int Cardinality() { return cardinality.load(std::memory_order_relaxed); }
 
@@ -204,7 +210,7 @@ TablebaseInfo ProbeTablebases(const Position& pos, SyzygyTablebase* syzygy) {
   // The normal rules only need the positions after a reset. With reset mobility
   // the other ones are useful too: whatever the 50-move counter is, a drawn
   // position can't be worth more than a stalemate.
-  if (pieces > syzygy_limit || (!after_reset && rmob_limit == 0)) return {};
+  if (pieces > syzygy_limit || (!after_reset && !IsActive())) return {};
   ProbeState state;
   WDLScore wdl = syzygy->probe_wdl(pos, &state);
   // Only fail state means the WDL is wrong, probe_wdl may produce correct
@@ -222,7 +228,7 @@ TablebaseInfo ProbeTablebases(const Position& pos, SyzygyTablebase* syzygy) {
   if (after_reset && wdl == WDL_WIN) return terminal(kWin);
   if (after_reset && wdl == WDL_LOSS) return terminal(kLoss);
   // Cursed wins and blessed losses count as draws.
-  if (rmob_limit == 0) return terminal({});
+  if (!IsActive()) return terminal({});
 
   if (Komi() != 0) {
     // If only a mate is good enough, a side which gives the komi and can't win

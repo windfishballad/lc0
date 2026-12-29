@@ -35,6 +35,7 @@
 
 #include "neural/register.h"
 #include "neural/shared_params.h"
+#include "rmob/rmob.h"
 #include "utils/atomic_vector.h"
 #include "utils/logging.h"
 #include "utils/trace.h"
@@ -151,8 +152,10 @@ class BlendComputation : public BackendComputation {
  public:
   explicit BlendComputation(Blend* blend)
       : blend_(blend),
+        // Normal chess is for the main network alone.
+        use_rmob_(rmob::IsActive()),
         main_(blend->main_->CreateComputation()),
-        rmob_(blend->rmob_->CreateComputation()),
+        rmob_(use_rmob_ ? blend->rmob_->CreateComputation() : nullptr),
         entries_(blend->attributes_.maximum_batch_size) {}
 
   size_t UsedBatchSize() const override { return entries_.size(); }
@@ -161,6 +164,10 @@ class BlendComputation : public BackendComputation {
   AddInputResult AddInput(const EvalPosition& pos,
                           EvalResultPtr result) override {
     Entry& entry = entries_[entries_.emplace_back()];
+    if (!use_rmob_) {
+      main_->AddInput(pos, result);
+      return ENQUEUED_FOR_EVAL;
+    }
     // The value is blended even when the caller wants only a part of it.
     entry.result = result;
     if (!result.q) entry.result.q = &entry.q;
@@ -176,11 +183,12 @@ class BlendComputation : public BackendComputation {
   void ComputeBlocking(ComputationCallback callback) override {
     LCTRACE_FUNCTION_SCOPE;
     if (entries_.size() != 0) {
-      rmob_->ComputeBlocking();
+      if (use_rmob_) rmob_->ComputeBlocking();
       main_->ComputeBlocking();
     }
     // Once, when both are done.
     callback(ComputationEvent::FIRST_BACKEND_IDLE);
+    if (!use_rmob_) return;
     for (Entry& entry : entries_) {
       BlendResults(blend_->weights_, entry.rmob, entry.g, entry.result);
     }
@@ -196,6 +204,7 @@ class BlendComputation : public BackendComputation {
   };
 
   Blend* blend_;
+  const bool use_rmob_;
   std::unique_ptr<BackendComputation> main_;
   std::unique_ptr<BackendComputation> rmob_;
   AtomicVector<Entry> entries_;

@@ -59,7 +59,7 @@
 #include "neural/shared_params.h"
 #include "network_fingerprint.h"
 #include "proto/lc0ex_metadata.pb.h"
-#include "rmob/accrual.h"
+#include "rmob/rmob.h"
 #include "runtime/lc0ex_cuda.h"
 #include "utils/atomic_vector.h"
 #include "utils/exception.h"
@@ -449,7 +449,7 @@ void DecodeValue(std::span<const float> logits, float* q, float* d,
   float draw = p[1];
   float loss = p[2];
   if (logits.size() == p.size()) {
-    rmob::ScoresToWDL(p.data(), &win, &draw, &loss);
+    rmob::ScoresToWDL(p.data(), rmob::IsActive(), &win, &draw, &loss);
   }
   if (g) {
     *g = logits.size() == p.size() ? rmob::ValueWithoutMate(p.data()) : 0.0f;

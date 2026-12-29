@@ -328,7 +328,9 @@ SelfPlayTournament::SelfPlayTournament(const OptionsDict& options,
     }
     CERR << "Found reset mobility tablebases up to " << pieces << " pieces.";
   }
-  rmob::Configure(options.Get<int>(kRmobProbeLimitId), /* komi */ 0);
+  // There is no go command here: the tablebases say what is played.
+  rmob::Configure(!rmob_paths.empty(), options.Get<int>(kRmobProbeLimitId),
+                  /* komi */ 0);
   if (rmob::IsActive()) {
     if (multi_games_size_ > 0) {
       throw Exception("Policy/Value games don't support reset mobility.");

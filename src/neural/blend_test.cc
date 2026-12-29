@@ -91,7 +91,7 @@ TEST(Blend, ValueWithoutMate) {
   EXPECT_NEAR(rmob::ValueWithoutMate(p.data()), (0.05 - 0.025) / 0.4, 1e-6);
   // The same value as the WDL, split between the mates and the rest.
   float w, d, l;
-  rmob::ScoresToWDL(p.data(), &w, &d, &l);
+  rmob::ScoresToWDL(p.data(), true, &w, &d, &l);
   EXPECT_NEAR(w - l, 0.4 + 0.4 * rmob::ValueWithoutMate(p.data()), 1e-6);
 }
 

@@ -65,14 +65,15 @@ uint64_t PositionKey(const Position& position, const MoveList& legal_moves) {
       break;
     }
   }
-  // With reset mobility the value also depends on the accrual and on the komi,
+  // With reset mobility the value also depends on the accrual and on the komi
+  // (0 without one, it still separates these positions from normal chess),
   // as in Position::adjust_key50 of Stockfish. The numbers are even, so that the
   // lowest bit stays the side to move.
   if (rmob::IsActive()) {
     if (const int accrual = position.GetAccrual()) {
       key ^= Zobrist::MakeKey(1000 + accrual);
     }
-    if (const int komi = rmob::Komi()) key ^= Zobrist::MakeKey(2000 + komi);
+    key ^= Zobrist::MakeKey(2000 + rmob::Komi());
     if (!rmob::HasRule50(position)) return key;
   }
   return Zobrist::WithRule50(key, position.GetRule50Ply());

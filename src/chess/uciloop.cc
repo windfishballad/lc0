@@ -74,7 +74,8 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>
         {{"position"}, {"fen", "startpos", "moves"}},
         {{"go"},
          {"infinite", "wtime", "btime", "winc", "binc", "movestogo", "depth",
-          "mate", "nodes", "movetime", "searchmoves", "ponder", "komi"}},
+          "mate", "nodes", "movetime", "searchmoves", "ponder", "rmob",
+          "komi"}},
         {{"stop"}, {}},
         {{"ponderhit"}, {}},
         {{"quit"}, {}},
@@ -238,6 +239,13 @@ bool UciLoop::DispatchCommand(
     UCIGOOPTION(nodes);
     UCIGOOPTION(movetime);
 #undef UCIGOOPTION
+    if (ContainsKey(params, "rmob")) {
+      if (!GetOrEmpty(params, "rmob").empty()) {
+        throw Exception("Unexpected token " + GetOrEmpty(params, "rmob"));
+      }
+      go_params.rmob = true;
+    }
+    if (ContainsKey(params, "komi")) go_params.rmob = true;
     if (ContainsKey(params, "komi") &&
         !rmob::ParseKomi(GetOrEmpty(params, "komi"), &go_params.komi)) {
       throw Exception("Invalid komi: " + GetOrEmpty(params, "komi"));
