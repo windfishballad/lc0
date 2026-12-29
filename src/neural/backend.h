@@ -63,9 +63,9 @@ struct EvalResultPtr {
   float* m = nullptr;
   float* e = nullptr;
   std::span<float> p = {};
-  // What a game without a mate is worth on average, between -1/2 and 1/2. Only
-  // networks with a score head know it, it's 0 for the others.
-  float* g = nullptr;
+  // Probabilities of the rmob::kScoreClasses reset mobility scores, see
+  // rmob/accrual.h. Only networks with a score head write them.
+  float* scores = nullptr;
 };
 
 struct EvalResult {

@@ -129,7 +129,11 @@ anything: only the weights of the blend have to be tuned again.
 - These weights are not tuned yet. They can be changed between two searches.
 - The second network is only used with `rmob` or `komi` in the `go` command.
   Normal chess is for the main one alone.
-- The networks don't know the komi.
+- With a komi, D is split with the probabilities of the scores of the second
+  network: Q = W - L + D (P(better) - P(worse)) for the main network, where
+  better, equal and worse are compared to the komi. Q_rmob gets the same from its
+  own scores, and c is not used. From a komi of G6 the scores are too coarse for
+  that. The policies, and networks without a score head, don't know the komi.
 - With `lc0ex-cuda`, compile the second network for the batch sizes of the main
   one: it always gets the same positions.
 

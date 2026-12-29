@@ -85,7 +85,11 @@ void NetworkComputationRequest::ProcessResult(
   if (result.d) *result.d = computation.GetDVal(sample);
   if (result.e) *result.e = computation.GetEVal(sample);
   if (result.m) *result.m = computation.GetMVal(sample);
-  if (result.g) *result.g = computation.GetGVal(sample);
+  if (result.scores) {
+    if (const float* scores = computation.GetScores(sample)) {
+      std::copy_n(scores, rmob::kScoreClasses, result.scores);
+    }
+  }
   if (!result.p.empty()) {
     SoftmaxPolicy(result.p, computation, sample,
                   std::span<uint16_t>(nn_indices.get(), result.p.size()),

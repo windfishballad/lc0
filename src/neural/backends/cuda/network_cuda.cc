@@ -193,9 +193,9 @@ class CudaNetworkComputation final : public NetworkComputation {
     return 0.0f;
   }
 
-  float GetGVal(int sample) const override {
-    const auto& values = inputs_outputs_->value_without_mate_;
-    return values ? values[sample] : 0.0f;
+  const float* GetScores(int sample) const override {
+    const auto& scores = inputs_outputs_->scores_;
+    return scores ? &scores[sample * rmob::kScoreClasses] : nullptr;
   }
 
   float GetPVal(int sample, int move_id) const override {
@@ -1128,21 +1128,22 @@ class CudaNetwork : public Network {
                          ? (float*)io->op_value_mem_
                          : io->wdl_cpu_softmax_.get();
         if (value_outputs_ == rmob::kScoreClasses) {
-          float scores[rmob::kScoreClasses];
+          float* scores = &io->scores_[i * rmob::kScoreClasses];
           for (int j = 0; j < rmob::kScoreClasses; ++j) {
             scores[j] =
                 FromType(io->op_value_mem_[rmob::kScoreClasses * i + j]);
           }
-          const float max = *std::max_element(std::begin(scores),
-                                              std::end(scores));
+          const float max = *std::max_element(
+              scores, scores + rmob::kScoreClasses);
           float sum = 0.0f;
-          for (float& score : scores) sum += score = std::exp(score - max);
-          for (float& score : scores) score /= sum;
+          for (int j = 0; j < rmob::kScoreClasses; ++j) {
+            sum += scores[j] = std::exp(scores[j] - max);
+          }
+          for (int j = 0; j < rmob::kScoreClasses; ++j) scores[j] /= sum;
           float w, d, l;
-          rmob::ScoresToWDL(scores, rmob::IsActive(), &w, &d, &l);
+          rmob::ScoresToWDL(scores, rmob::IsActive(), 0, &w, &d, &l);
           wdl[2 * i + 0] = w - l;
           wdl[2 * i + 1] = d;
-          io->value_without_mate_[i] = rmob::ValueWithoutMate(scores);
           continue;
         }
         float w = FromType(io->op_value_mem_[3 * i + 0]);

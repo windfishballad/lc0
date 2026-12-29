@@ -31,6 +31,7 @@
 #include <span>
 
 #include "neural/backend.h"
+#include "rmob/accrual.h"
 #include "utils/optionsdict.h"
 
 // Two networks together: the main one, which knows normal chess, and one trained
@@ -40,7 +41,9 @@
 // Policy: P = (1 - a) P_main + a P_rmob
 // Value:  Q = (1 - b) (W - L + c D g) + b Q_rmob
 // with W, D and L of the main network, and g the value the reset mobility network
-// expects from the games which don't end by a mate.
+// expects from the games which don't end by a mate. With a komi these games are
+// won, equal or lost with the probabilities of their scores, and c is not used:
+// Q = (1 - b) (W + D P(better) - L - D P(worse)) + b Q_rmob
 namespace lczero {
 
 struct BlendWeights {
@@ -49,11 +52,17 @@ struct BlendWeights {
   float draw;    // c
 };
 
-// Blends @rmob, with the value @g, into @main. Without moves only the value is.
-void BlendResults(const BlendWeights& weights, const EvalResult& rmob, float g,
+// Blends @rmob, with what it says about the games @without_mate, into @main.
+// Without moves only the value is.
+void BlendResults(const BlendWeights& weights, const EvalResult& rmob,
+                  const rmob::WithoutMate& without_mate, bool has_komi,
                   const EvalResultPtr& main);
 
 // The main backend of the options together with the reset mobility one.
 std::unique_ptr<Backend> CreateBlend(const OptionsDict& options);
+
+// The backends always answer for reset mobility without a komi. With one, this
+// replaces the value of a network with a score head by the results of its scores.
+std::unique_ptr<Backend> AddKomi(std::unique_ptr<Backend> backend);
 
 }  // namespace lczero
