@@ -38,6 +38,9 @@ namespace lczero {
 constexpr int kMoveHistory = 8;
 constexpr int kPlanesPerBoard = 13;
 constexpr int kAuxPlaneBase = kPlanesPerBoard * kMoveHistory;
+// The reset mobility accrual, for the networks with a score head. This plane is
+// all zeros in the other networks. The trainer uses it as well.
+constexpr int kAccrualPlane = kAuxPlaneBase + 6;
 
 enum class FillEmptyHistory { NO, FEN_ONLY, ALWAYS };
 

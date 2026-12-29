@@ -1035,8 +1035,10 @@ void Converter::MakeValueHead(pblczero::OnnxModel* onnx, OnnxBuilder* builder,
     throw Exception("The value head you specified '" + options_.value_head +
                     "'" + " does not exist in this net.");
   }
-  const MultiHeadWeights::ValueHead& head =
+  MultiHeadWeights::ValueHead head =
       weights.value_heads.at(options_.value_head);
+  const bool scores = options_.score_logits && head.HasScores();
+  if (scores) head.UseScores();
   if (head.ip1_val_b.empty()) {
     throw Exception("The value head selected '" + options_.value_head + "'" +
                     " is empty.");
@@ -1047,7 +1049,15 @@ void Converter::MakeValueHead(pblczero::OnnxModel* onnx, OnnxBuilder* builder,
   auto flow2 = flow;
 
   const bool wdl = head.ip2_val_b.size() == 3;
-  if (wdl) {
+  if (scores) {
+    const int size = head.ip2_val_b.size();
+    flow = builder->MatMul(
+        name + "/value/matmul", flow,
+        *GetWeghtsConverter(head.ip2_val_w, {128, size}, {1, 0}));
+    flow = builder->Add(name + "/value/add", flow,
+                        *GetWeghtsConverter(head.ip2_val_b, {size}));
+    builder->AddOutput(flow, {options_.batch_size, size}, GetDataType());
+  } else if (wdl) {
     flow =
         builder->MatMul(name + "/value/matmul", flow,
                         *GetWeghtsConverter(head.ip2_val_w, {128, 3}, {1, 0}));

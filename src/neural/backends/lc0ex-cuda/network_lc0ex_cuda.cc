@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -58,6 +59,7 @@
 #include "neural/shared_params.h"
 #include "network_fingerprint.h"
 #include "proto/lc0ex_metadata.pb.h"
+#include "rmob/rmob.h"
 #include "runtime/lc0ex_cuda.h"
 #include "utils/atomic_vector.h"
 #include "utils/exception.h"
@@ -73,6 +75,7 @@ constexpr std::string_view kInputMasksName = "/input/plane_masks";
 constexpr std::string_view kInputValuesName = "/input/plane_values";
 constexpr std::string_view kOutputPolicyName = "/output/policy";
 constexpr std::string_view kOutputWdlName = "/output/wdl";
+constexpr std::string_view kOutputScoresName = "/output/scores";
 constexpr std::string_view kOutputMlhName = "/output/mlh";
 constexpr std::size_t kNumOutputPolicy = 1858;
 constexpr std::size_t kNumWdlOutputs = 3;
@@ -231,6 +234,7 @@ WeightsToOnnxConverterOptions MakeConverterOptions(
   converter_options.value_head =
       backend_options.GetOrDefault<std::string>("value_head", "winner");
   converter_options.no_wdl_softmax = true;
+  converter_options.score_logits = true;
 
   std::string datatype;
   if (backend_options.Exists<std::string>("datatype")) {
@@ -321,9 +325,33 @@ void CopyTensorToHostStaging(const lc0ex::BufferInfo& buffer,
       source.data(), destination_staging.data() + buffer.offset_bytes);
 }
 
+// The executables have the original names of the layers of the value head, which
+// the converter has changed since.
+std::string ExecutableName(std::string_view initializer,
+                           const std::string& value_head) {
+  const std::string head = "/" + value_head;
+  for (const auto& [ours, theirs] :
+       {std::pair{"/embed/", "/value/embed/"},
+        std::pair{"/dense/", "/value/dense1/"},
+        std::pair{"/value/", "/value/dense2/"}}) {
+    if (initializer.starts_with(head + ours)) {
+      return theirs + std::string(initializer.substr((head + ours).size()));
+    }
+  }
+  return std::string(initializer);
+}
+
 void UploadWeights(const WeightsFile& weights, lc0ex::Executable& executable,
                    const OptionsDict& backend_options) {
   std::optional<WeightsFile> converted_weights;
+  // Weights which already have a model use the names of the executable.
+  const auto executable_name = [&](std::string_view initializer) {
+    return converted_weights
+               ? ExecutableName(initializer,
+                                backend_options.GetOrDefault<std::string>(
+                                    "value_head", "winner"))
+               : std::string(initializer);
+  };
   if (!weights.has_onnx_model()) {
     CERR << "Converting weights to ONNX first.";
     converted_weights =
@@ -341,7 +369,7 @@ void UploadWeights(const WeightsFile& weights, lc0ex::Executable& executable,
   std::string duplicate_initializer;
   const bool unique_initializers = absl::c_all_of(
       onnx.graph().initializer(), [&](const auto& initializer) {
-        const auto name = std::string(initializer.name());
+        const auto name = executable_name(initializer.name());
         if (!initializers_by_name.emplace(name, &initializer).second) {
           duplicate_initializer = name;
           return false;
@@ -371,7 +399,7 @@ void UploadWeights(const WeightsFile& weights, lc0ex::Executable& executable,
                                  std::byte{0});
 
   for (const auto& initializer : onnx.graph().initializer()) {
-    const auto* buffer = executable.FindBuffer(initializer.name());
+    const auto* buffer = executable.FindBuffer(executable_name(initializer.name()));
     if (!buffer) {
       CERR << "WARNING: ONNX initializer '" << initializer.name()
            << "' has no corresponding lc0ex buffer.";
@@ -396,6 +424,7 @@ BackendAttributes MakeBackendAttributes(const WeightsFile& weights) {
   attributes.has_mlh =
       format.moves_left() != pblczero::NetworkFormat::MOVES_LEFT_NONE;
   attributes.has_wdl = format.output() == pblczero::NetworkFormat::OUTPUT_WDL;
+  attributes.has_accrual_input = HasScoreHead(weights.weights());
   attributes.runs_on_cpu = false;
   attributes.concurrent_add_input = false;
   attributes.suggested_num_search_threads = 2;
@@ -405,15 +434,28 @@ BackendAttributes MakeBackendAttributes(const WeightsFile& weights) {
   return attributes;
 }
 
-void DecodeWdl(std::span<const float> logits, EvalResultPtr result) {
-  const float maximum = std::max({logits[0], logits[1], logits[2]});
-  const float win = std::exp(logits[0] - maximum);
-  const float draw = std::exp(logits[1] - maximum);
-  const float loss = std::exp(logits[2] - maximum);
-  const float scale = 1.0f / (win + draw + loss);
-
-  if (result.q) *result.q = (win - loss) * scale;
-  if (result.d) *result.d = draw * scale;
+// The logits are either a WDL or the ones of the reset mobility scores.
+void DecodeValue(std::span<const float> logits, float* q, float* d,
+                 float* g) {
+  std::array<float, rmob::kScoreClasses> p;
+  assert(logits.size() == kNumWdlOutputs || logits.size() == p.size());
+  const float maximum = *std::max_element(logits.begin(), logits.end());
+  float total = 0.0f;
+  for (std::size_t i = 0; i < logits.size(); ++i) {
+    total += p[i] = std::exp(logits[i] - maximum);
+  }
+  for (std::size_t i = 0; i < logits.size(); ++i) p[i] /= total;
+  float win = p[0];
+  float draw = p[1];
+  float loss = p[2];
+  if (logits.size() == p.size()) {
+    rmob::ScoresToWDL(p.data(), rmob::IsActive(), &win, &draw, &loss);
+  }
+  if (g) {
+    *g = logits.size() == p.size() ? rmob::ValueWithoutMate(p.data()) : 0.0f;
+  }
+  if (q) *q = win - loss;
+  if (d) *d = draw;
 }
 
 // The semaphore admits `concurrency` threads; this hands each of them a
@@ -574,6 +616,10 @@ class Lc0exCudaBackend final : public Backend {
   BackendAttributes GetAttributes() const override { return attributes_; }
 
   std::size_t MaxBatch() const { return programs_.back().batch_size; }
+  // Outputs of the value head: the WDL, or the reset mobility scores.
+  std::size_t NumValueOutputs() const {
+    return attributes_.has_accrual_input ? rmob::kScoreClasses : kNumWdlOutputs;
+  }
   bool HasMlhOutput() const { return programs_.front().output_mlh != nullptr; }
   // 40baf4c5 has no error output (the error-head commit is not in this base; D4 = off).
   bool HasErrOutput() const { return false; }
@@ -585,6 +631,7 @@ class Lc0exCudaBackend final : public Backend {
                       std::size_t n, float* policy, float* wdl, float* mlh,
                       float* err) {
     LCTRACE_FUNCTION_SCOPE;
+    const std::size_t value_outputs = NumValueOutputs();
     const auto split = FindSplit(n);
     const ProgramSpec& program = split ? *split->first : FindProgram(n);
     const std::size_t padded =
@@ -624,9 +671,9 @@ class Lc0exCudaBackend final : public Backend {
                            count * kNumOutputPolicy * sizeof(float));
       execution.GetBuffer(*spec.output_wdl)
           .CopyToHostAsync(std::as_writable_bytes(std::span<float>(
-                               wdl + offset * kNumWdlOutputs,
-                               count * kNumWdlOutputs)),
-                           count * kNumWdlOutputs * sizeof(float));
+                               wdl + offset * value_outputs,
+                               count * value_outputs)),
+                           count * value_outputs * sizeof(float));
       if (spec.output_mlh && mlh) {
         execution.GetBuffer(*spec.output_mlh)
             .CopyToHostAsync(std::as_writable_bytes(
@@ -797,8 +844,9 @@ class Lc0exCudaBackend final : public Backend {
           *program, kOutputPolicyName, pblczero::Buffer::DATA_TYPE_F32,
           {batch_size, kNumOutputPolicy});
       const auto* output_wdl = RequireProgramBuffer(
-          *program, kOutputWdlName, pblczero::Buffer::DATA_TYPE_F32,
-          {batch_size, kNumWdlOutputs});
+          *program,
+          attributes_.has_accrual_input ? kOutputScoresName : kOutputWdlName,
+          pblczero::Buffer::DATA_TYPE_F32, {batch_size, NumValueOutputs()});
 
       const auto* output_mlh = program->FindBuffer(kOutputMlhName);
       if (attributes_.has_mlh && !output_mlh) {
@@ -849,9 +897,13 @@ class Lc0exCudaBackend final : public Backend {
 BackendComputation::AddInputResult Lc0exCudaBackendComputation::AddInput(
     const EvalPosition& pos, EvalResultPtr result) {
   int transform = 0;
-  const InputPlanes input = EncodePositionForNN(
+  InputPlanes input = EncodePositionForNN(
       backend_->input_format_, pos.pos, kMoveHistory,
       backend_->fill_empty_history_, &transform);
+  if (backend_->attributes_.has_accrual_input) {
+    input[kAccrualPlane].Fill(
+        rmob::AccrualInput(pos.pos.back().GetAccrual()));
+  }
 
   Entry entry{
       .masks = {},
@@ -930,7 +982,8 @@ void Lc0exCudaBackendComputation::ComputeBlocking(
   const auto value_bytes = std::as_bytes(std::span<const float>(values));
 
   std::vector<float> policy(actual_batch * kNumOutputPolicy);
-  std::vector<float> wdl(actual_batch * kNumWdlOutputs);
+  const std::size_t value_outputs = backend_->NumValueOutputs();
+  std::vector<float> wdl(actual_batch * value_outputs);
   std::vector<float> mlh;
   if (program.output_mlh) mlh.resize(actual_batch);
 
@@ -965,8 +1018,8 @@ void Lc0exCudaBackendComputation::ComputeBlocking(
               count * kNumOutputPolicy * sizeof(float));
       execution.GetBuffer(*spec.output_wdl)
           .CopyToHostAsync(
-              wdl_bytes.subspan(offset * kNumWdlOutputs * sizeof(float)),
-              count * kNumWdlOutputs * sizeof(float));
+              wdl_bytes.subspan(offset * value_outputs * sizeof(float)),
+              count * value_outputs * sizeof(float));
       if (spec.output_mlh) {
         const auto mlh_bytes = std::as_writable_bytes(std::span<float>(mlh));
         execution.GetBuffer(*spec.output_mlh)
@@ -989,9 +1042,10 @@ void Lc0exCudaBackendComputation::ComputeBlocking(
 
   for (std::size_t sample = 0; sample < actual_batch; ++sample) {
     const Entry& entry = entries_[sample];
-    DecodeWdl(std::span<const float>(
-                  wdl.data() + sample * kNumWdlOutputs, kNumWdlOutputs),
-              entry.result);
+    DecodeValue(
+        std::span<const float>(wdl.data() + sample * value_outputs,
+                               value_outputs),
+        entry.result.q, entry.result.d, entry.result.g);
     if (!entry.result.p.empty()) {
       DecodePolicy(
           entry,
@@ -1057,7 +1111,8 @@ class Lc0exCudaNetworkComputation final : public NetworkComputation {
     LCTRACE_FUNCTION_SCOPE;
     if (batch_ == 0) return;
     policy_.resize(batch_ * kNumOutputPolicy);
-    std::vector<float> wdl(batch_ * kNumWdlOutputs);
+    const std::size_t value_outputs = backend_->NumValueOutputs();
+    std::vector<float> wdl(batch_ * value_outputs);
     if (backend_->HasMlhOutput()) mlh_.resize(batch_);
     if (backend_->HasErrOutput()) err_.resize(batch_);
     const std::size_t top = backend_->MaxBatch();
@@ -1067,27 +1122,24 @@ class Lc0exCudaNetworkComputation final : public NetworkComputation {
           masks_.data() + start * kInputPlanes,
           values_.data() + start * kInputPlanes, n,
           policy_.data() + start * kNumOutputPolicy,
-          wdl.data() + start * kNumWdlOutputs,
+          wdl.data() + start * value_outputs,
           mlh_.empty() ? nullptr : mlh_.data() + start,
           err_.empty() ? nullptr : err_.data() + start);
     }
     q_.resize(batch_);
     d_.resize(batch_);
+    g_.resize(batch_);
     for (std::size_t sample = 0; sample < batch_; ++sample) {
-      const float* logits = wdl.data() + sample * kNumWdlOutputs;
-      const float maximum = std::max({logits[0], logits[1], logits[2]});
-      const float win = std::exp(logits[0] - maximum);
-      const float draw = std::exp(logits[1] - maximum);
-      const float loss = std::exp(logits[2] - maximum);
-      const float scale = 1.0f / (win + draw + loss);
-      q_[sample] = (win - loss) * scale;
-      d_[sample] = draw * scale;
+      DecodeValue(std::span<const float>(wdl.data() + sample * value_outputs,
+                                         value_outputs),
+                  &q_[sample], &d_[sample], &g_[sample]);
     }
   }
 
   int GetBatchSize() const override { return static_cast<int>(batch_); }
   float GetQVal(int sample) const override { return q_[sample]; }
   float GetDVal(int sample) const override { return d_[sample]; }
+  float GetGVal(int sample) const override { return g_[sample]; }
   float GetEVal(int sample) const override {
     return err_.empty() ? 0.0f : err_[sample];
   }
@@ -1106,6 +1158,7 @@ class Lc0exCudaNetworkComputation final : public NetworkComputation {
   std::vector<float> policy_;
   std::vector<float> q_;
   std::vector<float> d_;
+  std::vector<float> g_;
   std::vector<float> mlh_;
   std::vector<float> err_;
 };

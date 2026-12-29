@@ -253,7 +253,7 @@ void Engine::ConfigureRmob(const GoParams& params) {
     // The values in the tree were for other rules.
     search_->NewGame();
   }
-  // The networks see the 50-move counter in another way.
+  // What the networks say about draws doesn't count in normal chess.
   if (params.rmob != was_active && backend_) backend_->ClearCache();
 }
 

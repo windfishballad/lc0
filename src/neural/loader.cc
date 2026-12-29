@@ -41,6 +41,7 @@
 
 #include "neural/shared_params.h"
 #include "proto/net.pb.h"
+#include "rmob/accrual.h"
 #include "utils/commandline.h"
 #include "utils/exception.h"
 #include "utils/filesystem.h"
@@ -361,6 +362,12 @@ std::string DiscoverWeightsFile() {
   }
   LOGFILE << "Network weights file not found.";
   return {};
+}
+
+bool HasScoreHead(const pblczero::Weights& weights) {
+  return weights.has_value_heads() &&
+         weights.value_heads().winner().ip_val_cat_b().params().size() ==
+             rmob::kScoreClasses * sizeof(uint16_t);
 }
 
 }  // namespace lczero

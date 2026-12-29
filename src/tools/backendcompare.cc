@@ -195,7 +195,7 @@ void BackendCompare::Run() {
     }
 
     std::unique_ptr<Backend> test_backend =
-        BackendManager::Get()->CreateFromName(test_name, base);
+        BackendManager::Get()->CreateFromParams(base);
     std::unique_ptr<Backend> ref_backend =
         BackendManager::Get()->CreateFromName(ref_name, ref_dict);
 

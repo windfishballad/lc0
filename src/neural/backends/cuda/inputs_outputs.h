@@ -32,6 +32,7 @@
 
 #include "cuda_common.h"
 #include "neural/network.h"
+#include "rmob/accrual.h"
 #include "utils/bit.h"
 
 namespace lczero {
@@ -81,8 +82,9 @@ struct CudaGraphExec {
 
 template <typename DataType>
 struct InputsOutputs {
-  InputsOutputs(unsigned maxBatchSize, bool wdl, bool wdl_err, bool moves_left,
-                size_t tensor_mem_size = 0, size_t scratch_size = 0,
+  InputsOutputs(unsigned maxBatchSize, int value_outputs, bool wdl_err,
+                bool moves_left, size_t tensor_mem_size = 0,
+                size_t scratch_size = 0,
                 [[maybe_unused]] bool cublasDisableTensorCores = false) {
     ReportCUDAErrors(cudaHostAlloc(
         &input_masks_mem_, maxBatchSize * kInputPlanes * sizeof(uint64_t),
@@ -109,13 +111,16 @@ struct InputsOutputs {
         &op_policy_mem_gpu_,
         maxBatchSize * kNumOutputPolicy * sizeof(op_policy_mem_[0])));
     ReportCUDAErrors(cudaHostAlloc(
-        &op_value_mem_, maxBatchSize * (wdl ? 3 : 1) * sizeof(op_value_mem_[0]),
+        &op_value_mem_, maxBatchSize * value_outputs * sizeof(op_value_mem_[0]),
         cudaHostAllocMapped));
     ReportCUDAErrors(cudaMalloc(
         &op_value_mem_gpu_,
-        maxBatchSize * (wdl ? 3 : 1) * sizeof(op_value_mem_gpu_[0])));
-    if (wdl && sizeof(DataType) != sizeof(float)) {
+        maxBatchSize * value_outputs * sizeof(op_value_mem_gpu_[0])));
+    if (value_outputs > 1 && sizeof(DataType) != sizeof(float)) {
       wdl_cpu_softmax_ = std::make_unique<float[]>(maxBatchSize * 2);
+    }
+    if (value_outputs == rmob::kScoreClasses) {
+      value_without_mate_ = std::make_unique<float[]>(maxBatchSize);
     }
     ReportCUDAErrors(
         cudaEventCreateWithFlags(&upload_done_event_, cudaEventDisableTiming));
@@ -243,6 +248,8 @@ struct InputsOutputs {
   DataType* op_value_err_mem_gpu_ = nullptr;
 
   std::unique_ptr<float[]> wdl_cpu_softmax_;
+  // For the networks with a score head, see EvalResultPtr::g.
+  std::unique_ptr<float[]> value_without_mate_;
 
   // memory needed to run the network owned by InputsOutputs when multi_stream
   // is enabled

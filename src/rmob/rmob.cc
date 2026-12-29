@@ -346,6 +346,16 @@ std::vector<RankedMove> RankRootMoves(const PositionHistory& history,
   return result;
 }
 
+std::optional<int> FinalScore(const PositionHistory& history) {
+  const Position& pos = history.Last();
+  if (pos.GetBoard().GenerateLegalMoves().empty()) {
+    return pos.GetBoard().IsUnderCheck() ? -kScoreMate : -kScoreStalemate;
+  }
+  if (pos.GetRepetitions() >= 2) return pos.GetAccrual();
+  if (HasRule50(pos) && pos.GetRule50Ply() >= 100) return pos.GetAccrual();
+  return std::nullopt;
+}
+
 std::string ScoreToString(int score) {
   if (score == 0) return "draw";
   const int twice_g = kScoreMate - std::abs(score);

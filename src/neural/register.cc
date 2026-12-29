@@ -30,6 +30,7 @@
 #include <algorithm>
 
 #include "default_backend.h"
+#include "neural/blend.h"
 #include "neural/shared_params.h"
 
 namespace lczero {
@@ -75,6 +76,9 @@ std::unique_ptr<Backend> BackendManager::CreateFromParams(
     const OptionsDict& options) const {
   const std::string backend =
       options.Get<std::string>(SharedBackendParams::kBackendId);
+  if (!options.Get<std::string>(SharedBackendParams::kRmobWeightsId).empty()) {
+    return CreateBlend(options);
+  }
   return CreateFromName(backend, options);
 }
 

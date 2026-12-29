@@ -33,6 +33,7 @@
 namespace lczero {
 
 struct V6TrainingData;
+struct V7TrainingData;
 
 class TrainingDataWriter {
  public:
@@ -47,6 +48,7 @@ class TrainingDataWriter {
 
   // Writes a chunk.
   void WriteChunk(const V6TrainingData& data);
+  void WriteChunk(const V7TrainingData& data);
 
   // Flushes file and closes it.
   void Finalize();
@@ -55,6 +57,8 @@ class TrainingDataWriter {
   std::string GetFileName() const { return filename_; }
 
  private:
+  void Write(const void* data, unsigned size);
+
   std::string filename_;
   gzFile fout_;
 };

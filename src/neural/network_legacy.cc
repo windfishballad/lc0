@@ -22,6 +22,7 @@
 #include <cmath>
 #include <utility>
 
+#include "rmob/accrual.h"
 #include "utils/exception.h"
 #include "utils/weights_adapter.h"
 
@@ -203,7 +204,18 @@ MultiHeadWeights::ValueHead::ValueHead(
       ip2_val_w(LayerAdapter(valuehead.ip2_val_w()).as_vector()),
       ip2_val_b(LayerAdapter(valuehead.ip2_val_b()).as_vector()),
       ip_val_err_w(LayerAdapter(valuehead.ip_val_err_w()).as_vector()),
-      ip_val_err_b(LayerAdapter(valuehead.ip_val_err_b()).as_vector()) {}
+      ip_val_err_b(LayerAdapter(valuehead.ip_val_err_b()).as_vector()),
+      ip_val_cat_w(LayerAdapter(valuehead.ip_val_cat_w()).as_vector()),
+      ip_val_cat_b(LayerAdapter(valuehead.ip_val_cat_b()).as_vector()) {}
+
+bool MultiHeadWeights::ValueHead::HasScores() const {
+  return ip_val_cat_b.size() == rmob::kScoreClasses;
+}
+
+void MultiHeadWeights::ValueHead::UseScores() {
+  ip2_val_w = ip_val_cat_w;
+  ip2_val_b = ip_val_cat_b;
+}
 
 LegacyWeights::LegacyWeights(const pblczero::Weights& weights)
     : BaseWeights(weights),

@@ -58,4 +58,8 @@ std::optional<WeightsFile> LoadWeights(std::string_view location);
 // files, returns one which has the latest modification date.
 std::string DiscoverWeightsFile();
 
+// Whether the winner head predicts the probabilities of the reset mobility
+// scores, see MultiHeadWeights::ValueHead::HasScores().
+bool HasScoreHead(const pblczero::Weights& weights);
+
 }  // namespace lczero

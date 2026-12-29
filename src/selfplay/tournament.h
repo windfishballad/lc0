@@ -120,6 +120,7 @@ class SelfPlayTournament {
   int multi_games_size_;
   const std::string kTournamentResultsFile;
   const float kDiscardedStartChance;
+  const float kRmobPlaythrough;
 };
 
 }  // namespace lczero

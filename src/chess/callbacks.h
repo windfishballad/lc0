@@ -123,6 +123,8 @@ struct GameInfo {
   // if resign had of been enabled.
   // Only provided if the game wasn't played with resign enabled.
   std::optional<float> min_false_positive_threshold;
+  // Reset mobility score for White, if the game was played with it.
+  std::optional<int> rmob_score;
 
   using Callback = std::function<void(const GameInfo&)>;
 };
@@ -137,6 +139,10 @@ struct TournamentInfo {
   int results[3][2] = {{0, 0}, {0, 0}, {0, 0}};
   int move_count_ = 0;
   uint64_t nodes_total_ = 0;
+  // With reset mobility, points of player1 (1 for a mate, 0.5 for a draw, in
+  // between for the reset mobility) and number of games.
+  double rmob_points = 0.0;
+  int rmob_games = 0;
 
   using Callback = std::function<void(const TournamentInfo&)>;
 };

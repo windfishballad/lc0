@@ -52,6 +52,7 @@ BackendAttributes& BackendAttributes::operator+=(
   has_wdl = has_wdl && other.has_wdl;
   runs_on_cpu = runs_on_cpu && other.runs_on_cpu;
   concurrent_add_input = concurrent_add_input && other.concurrent_add_input;
+  has_accrual_input = has_accrual_input || other.has_accrual_input;
   suggested_num_search_threads = std::max(suggested_num_search_threads,
                                           other.suggested_num_search_threads);
   recommended_batch_size += other.recommended_batch_size;
@@ -89,6 +90,21 @@ uint64_t Backend::ConfigurationHash(const OptionsDict& options) const {
                            SharedBackendParams::kPolicySoftmaxTemp)));
   hash = HashCat(hash, std::hash<std::string>{}(options.Get<std::string>(
                            SharedBackendParams::kHistoryFill)));
+  if (options.Get<std::string>(SharedBackendParams::kRmobWeightsId).empty()) {
+    return hash;
+  }
+  for (const OptionId* id : {&SharedBackendParams::kRmobWeightsId,
+                         &SharedBackendParams::kRmobBackendId,
+                         &SharedBackendParams::kRmobBackendOptionsId}) {
+    hash =
+        HashCat(hash, std::hash<std::string>{}(options.Get<std::string>(*id)));
+  }
+  for (const OptionId* id : {&SharedBackendParams::kRmobPolicyWeightId,
+                         &SharedBackendParams::kRmobPolicySoftmaxTemp,
+                         &SharedBackendParams::kRmobValueWeightId,
+                         &SharedBackendParams::kRmobDrawWeightId}) {
+    hash = HashCat(hash, std::hash<float>{}(options.Get<float>(*id)));
+  }
   return hash;
 }
 

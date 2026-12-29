@@ -31,6 +31,7 @@
 #include "utils/atomic.h"
 #include "utils/atomic_vector.h"
 #include "utils/cache.h"
+#include "utils/hashcat.h"
 
 namespace lczero {
 namespace {
@@ -38,8 +39,11 @@ namespace {
 // TODO For now it uses the hash of the current position, ignoring repetitions
 // and history. We'll likely need to have configurable hash function that we'll
 // also reuse as a tree hash key.
-uint64_t ComputeEvalPositionHash(const EvalPosition& pos) {
-  return pos.pos.back().Hash();
+uint64_t ComputeEvalPositionHash(const EvalPosition& pos,
+                                 bool has_accrual_input) {
+  const uint64_t hash = pos.pos.back().Hash();
+  const int accrual = has_accrual_input ? pos.pos.back().GetAccrual() : 0;
+  return accrual == 0 ? hash : HashCat(hash, accrual);
 }
 
 struct CachedValue {
@@ -107,6 +111,11 @@ void CachedValueToEvalResult(const CachedValue& cv, const EvalResultPtr& ptr) {
 }
 
 class MemCache : public CachingBackend {
+  static bool HasRmobNet(const OptionsDict& options) {
+    return !options.Get<std::string>(SharedBackendParams::kRmobWeightsId)
+                .empty();
+  }
+
  public:
   MemCache(std::unique_ptr<Backend> wrapped, const OptionsDict& options,
            float max_out_of_order_evals_factor, size_t threads)
@@ -115,7 +124,10 @@ class MemCache : public CachingBackend {
                    cache_.GetItemStructSize() / cache_.GetItemsInStructure(),
                threads),
         max_batch_size_(wrapped_backend_->GetAttributes().maximum_batch_size *
-                        (1.0f + max_out_of_order_evals_factor)) {}
+                        (1.0f + max_out_of_order_evals_factor)),
+        has_accrual_input_(
+            wrapped_backend_->GetAttributes().has_accrual_input),
+        has_rmob_net_(HasRmobNet(options)) {}
 
   BackendAttributes GetAttributes() const override {
     return wrapped_backend_->GetAttributes();
@@ -127,13 +139,12 @@ class MemCache : public CachingBackend {
 
   UpdateConfigurationResult UpdateConfiguration(
       const OptionsDict& options) override {
+    // Whether there is a second network is not known to the main backend.
+    if (has_rmob_net_ != HasRmobNet(options)) return Backend::NEED_RESTART;
+    // The update changes the configuration of the wrapped backend.
+    const bool same = wrapped_backend_->IsSameConfiguration(options);
     auto ret = wrapped_backend_->UpdateConfiguration(options);
-    if (ret == Backend::UPDATE_OK) {
-      // Check if we need to clear the cache.
-      if (!wrapped_backend_->IsSameConfiguration(options)) {
-        cache_.Clear();
-      }
-    }
+    if (ret == Backend::UPDATE_OK && !same) cache_.Clear();
     return ret;
   }
 
@@ -151,6 +162,8 @@ class MemCache : public CachingBackend {
   std::unique_ptr<Backend> wrapped_backend_;
   HashKeyedCache<CachedValue> cache_;
   const size_t max_batch_size_;
+  const bool has_accrual_input_;
+  const bool has_rmob_net_;
   friend class MemCacheComputation;
 };
 
@@ -167,7 +180,8 @@ class MemCacheComputation : public BackendComputation {
   virtual AddInputResult AddInput(const EvalPosition& pos,
                                   EvalResultPtr result) override {
     assert(pos.legal_moves.size() == result.p.size() || result.p.empty());
-    const uint64_t hash = ComputeEvalPositionHash(pos);
+    const uint64_t hash =
+        ComputeEvalPositionHash(pos, memcache_->has_accrual_input_);
     bool to_be_queued = false;
     EvalResultPtr result_ptr;
     std::unique_ptr<CachedValue> value;
@@ -288,7 +302,7 @@ std::unique_ptr<BackendComputation> MemCache::CreateComputation() {
 }
 std::optional<EvalResult> MemCache::GetCachedEvaluation(
     const EvalPosition& pos) {
-  const uint64_t hash = ComputeEvalPositionHash(pos);
+  const uint64_t hash = ComputeEvalPositionHash(pos, has_accrual_input_);
   auto* cached = cache_.LookupAndPin(hash);
   if (!cached ||
       cached->state.load(std::memory_order_acquire) != CachedValue::READY ||

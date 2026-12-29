@@ -44,6 +44,14 @@ struct SharedBackendParams {
   static const OptionId kBackendId;
   static const OptionId kBackendOptionsId;
   static const OptionId kNNCacheSizeId;
+  // The second network, for reset mobility: see blend.h.
+  static const OptionId kRmobWeightsId;
+  static const OptionId kRmobBackendId;
+  static const OptionId kRmobBackendOptionsId;
+  static const OptionId kRmobPolicyWeightId;
+  static const OptionId kRmobPolicySoftmaxTemp;
+  static const OptionId kRmobValueWeightId;
+  static const OptionId kRmobDrawWeightId;
 
   static void Populate(OptionsParser*);
 

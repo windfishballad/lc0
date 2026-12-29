@@ -553,6 +553,7 @@ class ValueHead : public BaseLayer<DataType> {
 
   int embedding_size_;
   int value_hidden_size_;
+  int value_outputs_;
   bool wdl_;
   bool wdl_err_;
   bool attention_body_;

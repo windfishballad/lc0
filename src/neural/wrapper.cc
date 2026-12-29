@@ -31,7 +31,9 @@
 #include <numeric>
 
 #include "neural/encoder.h"
+#include "neural/loader.h"
 #include "neural/shared_params.h"
+#include "rmob/accrual.h"
 #include "utils/atomic_vector.h"
 #include "utils/fastmath.h"
 #include "utils/trace.h"
@@ -83,6 +85,7 @@ void NetworkComputationRequest::ProcessResult(
   if (result.d) *result.d = computation.GetDVal(sample);
   if (result.e) *result.e = computation.GetEVal(sample);
   if (result.m) *result.m = computation.GetMVal(sample);
+  if (result.g) *result.g = computation.GetGVal(sample);
   if (!result.p.empty()) {
     SoftmaxPolicy(result.p, computation, sample,
                   std::span<uint16_t>(nn_indices.get(), result.p.size()),
@@ -94,7 +97,8 @@ namespace {
 
 class NetworkAsBackend : public Backend {
  public:
-  NetworkAsBackend(std::unique_ptr<Network> network, const OptionsDict& options)
+  NetworkAsBackend(std::unique_ptr<Network> network, bool has_accrual_input,
+                   const OptionsDict& options)
       : network_(std::move(network)),
         attrs_(*network_),
         backend_opts_(
@@ -104,6 +108,7 @@ class NetworkAsBackend : public Backend {
     UpdateConfiguration(options);
     const NetworkCapabilities& caps = network_->GetCapabilities();
     input_format_ = caps.input_format;
+    attrs_.has_accrual_input = has_accrual_input;
   }
 
   BackendAttributes GetAttributes() const override { return attrs_; }
@@ -153,6 +158,10 @@ class NetworkAsBackendComputation : public BackendComputation {
     int transform;
     auto input = EncodePositionForNN(backend_->input_format_, pos.pos, 8,
                                      backend_->fill_empty_history_, &transform);
+    if (backend_->attrs_.has_accrual_input) {
+      input[kAccrualPlane].Fill(
+          rmob::AccrualInput(pos.pos.back().GetAccrual()));
+    }
     size_t idx = 0;
     NetworkComputationRequest request{
         .input = backend_->attrs_.concurrent_add_input ? InputPlanes{} : std::move(input),
@@ -221,10 +230,12 @@ std::unique_ptr<Backend> NetworkAsBackendFactory::Create(
   std::string net_path =
       options.Get<std::string>(SharedBackendParams::kWeightsId);
   std::optional<WeightsFile> weights = LoadWeights(net_path);
+  const bool has_accrual_input = weights && HasScoreHead(weights->weights());
   std::unique_ptr<Network> network =
       factory_(std::move(weights), network_options);
   network_options.CheckAllOptionsRead(name_);
-  return std::make_unique<NetworkAsBackend>(std::move(network), options);
+  return std::make_unique<NetworkAsBackend>(std::move(network),
+                                            has_accrual_input, options);
 }
 
 }  // namespace lczero

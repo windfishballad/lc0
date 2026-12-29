@@ -65,4 +65,59 @@ constexpr int AddMobility(int accrual, int count, bool in_check) {
   return conceded > (accrual < 0 ? -accrual : accrual) ? -conceded : accrual;
 }
 
+// Classes of the scores for the networks which predict the probability of each
+// one. In this order, for the side to move: mate (0), stalemate (1), G1 to G5.5
+// (2 to 11), G6 or more for any side and draws (12), then what is conceded, from
+// -G5.5 (13) to -G1 (22), stalemated (23) and mated (24).
+constexpr int kScoreClasses = 25;
+constexpr int kNoScoreClass = 12;
+
+constexpr int ScoreClass(int score) {
+  const int twice_g = kScoreMate - (score < 0 ? -score : score);
+  if (score == 0 || twice_g >= kNoScoreClass) return kNoScoreClass;
+  return score > 0 ? twice_g : kScoreClasses - 1 - twice_g;
+}
+
+// Turns the probabilities of the classes into a WDL with the value of the
+// scores: a score is worth W = 2^(-2G) and D for the rest. In normal chess
+// (@active is false) only the mates count, everything else is a draw.
+template <typename T>
+void ScoresToWDL(const T* probabilities, bool active, float* w, float* d,
+                 float* l) {
+  *w = *l = 0.0f;
+  float total = probabilities[kNoScoreClass];
+  float value = 1.0f;
+  for (int i = 0; i < kNoScoreClass; ++i, value *= 0.5f) {
+    const float ours = probabilities[i];
+    const float theirs = probabilities[kScoreClasses - 1 - i];
+    if (active || i == 0) {
+      *w += value * ours;
+      *l += value * theirs;
+    }
+    total += ours + theirs;
+  }
+  *d = total - *w - *l;
+}
+
+// What the scores are worth on average in the games without a mate.
+template <typename T>
+float ValueWithoutMate(const T* probabilities) {
+  float total = probabilities[kNoScoreClass];
+  float sum = 0.0f;
+  float value = 0.5f;
+  for (int i = 1; i < kNoScoreClass; ++i, value *= 0.5f) {
+    const float ours = probabilities[i];
+    const float theirs = probabilities[kScoreClasses - 1 - i];
+    sum += value * (ours - theirs);
+    total += ours + theirs;
+  }
+  return total > 1e-6f ? sum / total : 0.0f;
+}
+
+// The accrual as an input of a network: 1 is a mate, 0 is G6 or nothing.
+constexpr float AccrualInput(int accrual) {
+  const int c = ScoreClass(accrual);
+  return static_cast<float>(kNoScoreClass - c) / kNoScoreClass;
+}
+
 }  // namespace lczero::rmob

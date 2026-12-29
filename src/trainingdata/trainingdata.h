@@ -28,6 +28,7 @@
 #pragma once
 
 #include "neural/backend.h"
+#include "rmob/rmob.h"
 #include "search/classic/node.h"
 #include "trainingdata/writer.h"
 #include "trainingdata/trainingdata_v6.h"
@@ -49,12 +50,33 @@ class V6TrainingDataArray {
            std::span<Move> legal_moves,
            const std::optional<EvalResult>& nneval, float policy_softmax_temp);
 
+  // Adds a position with the ranked moves of the reset mobility tablebases.
+  void AddSolved(const PositionHistory& history,
+                 std::span<const rmob::RankedMove> ranked_moves,
+                 Move played_move);
+
   // Writes training data to a file.
   void Write(TrainingDataWriter* writer, GameResult result,
              bool adjudicated) const;
 
+  // The same with reset mobility, in the V7 format. @white_score is the score
+  // of the game for White, secured @plies_after_end plies after its last move.
+  void WriteRmob(TrainingDataWriter* writer, int white_score,
+                 int plies_after_end, bool adjudicated) const;
+
  private:
+  // What only depends on the position.
+  V6TrainingData MakeChunk(const PositionHistory& history,
+                           int* transform) const;
+
+  struct RmobInfo {
+    int accrual;
+    bool solved;
+  };
+
   std::vector<V6TrainingData> training_data_;
+  // Only with reset mobility, one for each chunk.
+  std::vector<RmobInfo> rmob_info_;
   FillEmptyHistory fill_empty_history_[2];
   pblczero::NetworkFormat::InputFormat input_format_;
 };

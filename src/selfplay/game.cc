@@ -29,6 +29,7 @@
 
 #include <algorithm>
 
+#include "rmob/rmob.h"
 #include "search/classic/stoppers/common.h"
 #include "search/classic/stoppers/factory.h"
 #include "utils/random.h"
@@ -77,6 +78,10 @@ void SelfPlayGame::PopulateUciParams(OptionsParser* options) {
   PopulateTimeManagementOptions(classic::RunType::kSelfplay, options);
   options->Add<StringOption>(kSyzygyTablebaseId);
   options->Add<FloatOption>(kOpeningStopProbId, 0.0f, 1.0f) = 0.0f;
+}
+
+bool SelfPlayGame::CanResign(const OptionsDict& options) {
+  return options.Get<float>(kResignPercentageId) > 0.0f;
 }
 
 SelfPlayGame::SelfPlayGame(PlayerOptions white, PlayerOptions black,
@@ -129,7 +134,8 @@ SelfPlayGame::SelfPlayGame(PlayerOptions white, PlayerOptions black,
 }
 
 void SelfPlayGame::Play(int white_threads, int black_threads, bool training,
-                        SyzygyTablebase* syzygy_tb, bool enable_resign) {
+                        SyzygyTablebase* syzygy_tb, bool enable_resign,
+                        bool rmob_playthrough) {
   bool blacks_move = tree_[0]->IsBlackToMove();
 
   // Take syzygy tablebases from player1 options.
@@ -145,13 +151,30 @@ void SelfPlayGame::Play(int white_threads, int black_threads, bool training,
   }
   // Do moves while not end of the game. (And while not abort_)
   while (!abort_) {
-    game_result_ = tree_[0]->GetPositionHistory().ComputeGameResult();
+    const PositionHistory& history = tree_[0]->GetPositionHistory();
+    const bool too_long = history.Last().GetGamePly() >= 450;
+    if (rmob::IsActive()) {
+      if (const auto score = rmob::FinalScore(history)) {
+        SetRmobScore(*score);
+        break;
+      }
+      if (PlayRmobTablebases(training, rmob_playthrough)) break;
+      blacks_move = tree_[0]->IsBlackToMove();
+      if (too_long) {
+        // The accrual stands.
+        SetRmobScore(history.Last().GetAccrual());
+        adjudicated_ = true;
+        break;
+      }
+    } else {
+      game_result_ = history.ComputeGameResult();
 
-    // If endgame, stop.
-    if (game_result_ != GameResult::UNDECIDED) break;
-    if (tree_[0]->GetPositionHistory().Last().GetGamePly() >= 450) {
-      adjudicated_ = true;
-      break;
+      // If endgame, stop.
+      if (game_result_ != GameResult::UNDECIDED) break;
+      if (too_long) {
+        adjudicated_ = true;
+        break;
+      }
     }
     // Initialize search.
     const int idx = blacks_move ? 1 : 0;
@@ -227,7 +250,12 @@ void SelfPlayGame::Play(int white_threads, int black_threads, bool training,
       if (tree_[idx]->IsBlackToMove()) move_for_history.Flip();
       history_copy.Append(move_for_history);
       // Ensure not to discard games that are already decided.
-      if (history_copy.ComputeGameResult() == GameResult::UNDECIDED) {
+      const bool undecided =
+          rmob::IsActive()
+              ? !rmob::FinalScore(history_copy) &&
+                    rmob::RankRootMoves(history_copy, {}).empty()
+              : history_copy.ComputeGameResult() == GameResult::UNDECIDED;
+      if (undecided) {
         auto move_list_to_discard = GetMoves();
         move_list_to_discard.push_back(move);
         options_[idx].discarded_callback({orig_fen_, move_list_to_discard});
@@ -237,7 +265,10 @@ void SelfPlayGame::Play(int white_threads, int black_threads, bool training,
 
     if (training) {
       bool best_is_proof = best_is_terminal;  // But check for better moves.
-      if (best_is_proof && best_eval.wl < 1) {
+      if (rmob::IsActive() && best_eval.wl > -1 && best_eval.wl < 1) {
+        // The draws are not all equal, their bounds are not enough.
+        best_is_proof = false;
+      } else if (best_is_proof && best_eval.wl < 1) {
         auto best =
             (best_eval.wl == 0) ? GameResult::DRAW : GameResult::BLACK_WON;
         auto upper = best;
@@ -307,6 +338,46 @@ void SelfPlayGame::Play(int white_threads, int black_threads, bool training,
   }
 }
 
+void SelfPlayGame::SetRmobScore(int score) {
+  const bool black = tree_[0]->IsBlackToMove();
+  rmob_score_ = black ? -score : score;
+  game_result_ = rmob::ScoreOutcome(*rmob_score_, false).result;
+}
+
+bool SelfPlayGame::PlayRmobTablebases(bool training, bool playthrough) {
+  while (true) {
+    const PositionHistory& history = tree_[0]->GetPositionHistory();
+    if (const auto score = rmob::FinalScore(history)) {
+      SetRmobScore(*score);
+      return true;
+    }
+    const auto ranked_moves = rmob::RankRootMoves(history, {});
+    if (ranked_moves.empty()) return false;
+    const auto& best = ranked_moves.front();
+
+    // When the score is already secured nothing can change any more.
+    if (!playthrough || best.score == rmob::FullAccrual(history)) {
+      SetRmobScore(best.score);
+      // The distance is in moves of the side which benefits from the score.
+      rmob_plies_after_end_ =
+          std::max(2 * best.distance - (best.score > 0 ? 1 : 0), 0);
+      return true;
+    }
+
+    // One of the best moves.
+    int count = 0;
+    while (count < static_cast<int>(ranked_moves.size()) &&
+           ranked_moves[count].score == best.score &&
+           ranked_moves[count].distance == best.distance) {
+      ++count;
+    }
+    const Move move = ranked_moves[Random::Get().GetInt(0, count - 1)].move;
+    if (training) training_data_.AddSolved(history, ranked_moves, move);
+    tree_[0]->MakeMove(move);
+    if (tree_[0] != tree_[1]) tree_[1]->MakeMove(move);
+  }
+}
+
 std::vector<Move> SelfPlayGame::GetMoves() const {
   std::vector<Move> moves;
   for (classic::Node* node = tree_[0]->GetCurrentHead();
@@ -350,7 +421,12 @@ void SelfPlayGame::Abort() {
 }
 
 void SelfPlayGame::WriteTrainingData(TrainingDataWriter* writer) const {
-  training_data_.Write(writer, game_result_, adjudicated_);
+  if (rmob_score_) {
+    training_data_.WriteRmob(writer, *rmob_score_, rmob_plies_after_end_,
+                             adjudicated_);
+  } else {
+    training_data_.Write(writer, game_result_, adjudicated_);
+  }
 }
 
 std::unique_ptr<classic::ChainedSearchStopper>

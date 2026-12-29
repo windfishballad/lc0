@@ -67,7 +67,9 @@ required, but the engine plays reset mobility much better with them.
   mobility than G3.75, otherwise Black wins. With exactly the komi it is a draw.
   If it is negative, Black has to get better. It is a multiple of 0.25 below 64.
   `komi 0` is the same as `rmob`.
-- Self-play and the training tools still use the normal rules.
+- Self-play has no `go` command: it follows these rules with `--rmob-paths`, and its
+  training data has the accruals and the scores. The other training tools use the
+  normal rules.
 - liblzma is needed to build, and Windows is not supported.
 
 ### With BT6
@@ -101,6 +103,35 @@ hash=2000
 rmob-paths=/path/to/rmob
 syzygy-paths=/path/to/syzygy
 ```
+
+### With a second network for reset mobility
+
+A second network, trained for reset mobility, can play together with the main
+one. The main network can then be replaced by a better one without training
+anything: only the weights of the blend have to be tuned again.
+
+| UCI option | Default | Description |
+| --- | --- | --- |
+| `RmobWeightsFile` | | The second network. Empty: only the main one plays |
+| `RmobBackend` | | Its backend, by default the main one |
+| `RmobBackendOptions` | | The options of its backend |
+| `RmobPolicyWeight` | 0.25 | a, its share of the policy |
+| `RmobPolicyTemperature` | 1.359 | Its policy temperature |
+| `RmobValueWeight` | 0.25 | b, its share of the value |
+| `RmobDrawWeight` | 1 | c, what the games without a mate count for |
+
+- The policy is `(1 - a) P_main + a P_rmob`.
+- The value is `(1 - b) (W - L + c D g) + b Q_rmob`, with W, D and L of the main
+  network. g is what the second network expects from the games without a mate.
+- This g needs a network with a score head: 25 categorical outputs on the winner
+  head, the probabilities of the mates, the stalemates, G1 to G5.5 for each side,
+  and one for all the rest. Without it c has no effect.
+- These weights are not tuned yet. They can be changed between two searches.
+- The second network is only used with `rmob` or `komi` in the `go` command.
+  Normal chess is for the main one alone.
+- The networks don't know the komi.
+- With `lc0ex-cuda`, compile the second network for the batch sizes of the main
+  one: it always gets the same positions.
 
 ## Downloading source
 

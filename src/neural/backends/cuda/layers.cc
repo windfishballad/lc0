@@ -2514,6 +2514,7 @@ ValueHead<DataType>::ValueHead(BaseLayer<DataType>* ip,
       embedding_size_(attention_body ? weights.ip_val_b.size()
                                      : weights.value.biases.size()),
       value_hidden_size_(weights.ip1_val_b.size()),
+      value_outputs_(weights.ip2_val_b.size()),
       wdl_(wdl),
       wdl_err_(wdl_err),
       attention_body_(attention_body),
@@ -2599,7 +2600,7 @@ void ValueHead<DataType>::Eval(int N, DataType* output, const DataType* input,
   if (!wdl_err_) {
     // Value dense 2
     const int num_inputs = value_hidden_size_;
-    const int num_outputs = wdl_ ? 3 : 1;
+    const int num_outputs = value_outputs_;
     const int batch = N;
     DataType* layer_out = (DataType*)output;
     cublasXgemm<DataType>(cublas, CUBLAS_OP_T, CUBLAS_OP_N, num_outputs, batch,

@@ -29,6 +29,7 @@
 
 #include <optional>
 
+#include "rmob/rmob.h"
 #include "selfplay/tournament.h"
 #include "utils/configfile.h"
 #include "utils/optionsparser.h"
@@ -90,6 +91,7 @@ void SelfPlayLoop::SendGameInfo(const GameInfo& info) {
             : (info.game_result == GameResult::WHITE_WON) ? "whitewon"
                                                           : "blackwon");
   }
+  if (info.rmob_score) res += " rmob " + rmob::ScoreToString(*info.rmob_score);
   if (!info.moves.empty()) {
     res += " moves";
     for (const auto& move : info.moves) res += " " + move.ToString(true);
@@ -147,6 +149,10 @@ void SelfPlayLoop::SendTournament(const TournamentInfo& info) {
       << info.results[1][0];
   oss << " P1-B: +" << info.results[0][1] << " -" << info.results[2][1] << " ="
       << info.results[1][1];
+  if (info.rmob_games > 0) {
+    oss << " rmob " << std::fixed << std::setprecision(2)
+        << 100.0 * info.rmob_points / info.rmob_games << "%";
+  }
   oss << " npm " + std::to_string(static_cast<double>(info.nodes_total_) /
                                   info.move_count_);
   oss << " nodes " + std::to_string(info.nodes_total_);
