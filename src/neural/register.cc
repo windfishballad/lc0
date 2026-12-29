@@ -79,7 +79,7 @@ std::unique_ptr<Backend> BackendManager::CreateFromParams(
   if (!options.Get<std::string>(SharedBackendParams::kRmobWeightsId).empty()) {
     return CreateBlend(options);
   }
-  return AddKomi(CreateFromName(backend, options));
+  return AddRescoring(CreateFromName(backend, options), options);
 }
 
 std::unique_ptr<Backend> BackendManager::CreateFromName(

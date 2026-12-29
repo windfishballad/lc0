@@ -129,6 +129,9 @@ anything: only the weights of the blend have to be tuned again.
 - This g needs a network with a score head: 25 categorical outputs on the winner
   head, the probabilities of the mates, the stalemates, G1 to G5.5 for each side,
   and one for all the rest. Without it c has no effect.
+- `WDLCalibrationElo` and the other WDL options sharpen the WDL of normal chess,
+  and so change D. Here they are applied to each network before g counts, and the
+  contempt is not used. After a change the weights have to be tuned again.
 - These weights are not tuned yet. They can be changed between two searches.
 - The second network is only used with `rmob` or `komi` in the `go` command.
   Normal chess is for the main one alone.
