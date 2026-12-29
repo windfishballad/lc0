@@ -58,11 +58,24 @@ const OptionId kOutputId{
     "output", "",
     "Where to write the games, as a list of WEIGHT:DIRECTORY separated by "
     "commas. The weight is the part of the policy which comes from the "
-    "network, the rest comes from the visits of the search."};
+    "network, the rest comes from the visits of the search. With \"both\" as "
+    "the weight, each value has the two of them, see PackPolicies()."};
 const OptionId kTeachThreadsId{"teach-threads", "", "Number of threads."};
 const OptionId kFilesId{"files", "", "Maximum number of games, 0 for all."};
 
+// Both policies in one float, for a training which blends the network's policy
+// with the one which learns: V * 4096 + P, V = 4095 v of the visits, and
+// P = 4095 sqrt(p) of the network. Exact, as it's below 2^24. Moves which are
+// not legal stay at -1.
+float PackPolicies(float visits, float network) {
+  auto quantize = [](float x) {
+    return std::round(4095.0f * std::clamp(x, 0.0f, 1.0f));
+  };
+  return quantize(visits) * 4096.0f + quantize(std::sqrt(network));
+}
+
 struct Output {
+  bool both;
   float weight;
   std::filesystem::path directory;
 };
@@ -74,7 +87,10 @@ std::vector<Output> ParseOutputs(const std::string& text) {
     const std::string item = text.substr(start, end - start);
     const size_t colon = item.find(':');
     if (colon == std::string::npos) throw Exception("Bad output: " + item);
-    result.push_back({std::stof(item.substr(0, colon)), item.substr(colon + 1)});
+    const std::string weight = item.substr(0, colon);
+    const bool both = weight == "both";
+    result.push_back(
+        {both, both ? 0.0f : std::stof(weight), item.substr(colon + 1)});
     std::filesystem::create_directories(result.back().directory);
     start = end + 1;
   }
@@ -218,7 +234,23 @@ void Work(const std::vector<std::filesystem::path>& files,
         const Item& item = items[n];
         for (size_t i = 0; i < item.indices.size(); ++i) {
           item.frame->probabilities[item.indices[i]] =
-              std::lerp(visits[n][i], item.policy[i], output.weight);
+              output.both
+                  ? PackPolicies(visits[n][i], item.policy[i])
+                  : std::lerp(visits[n][i], item.policy[i], output.weight);
+        }
+      }
+      // The policy of the tablebases, for both.
+      std::vector<std::pair<float*, float>> exact;
+      if (output.both) {
+        for (auto& game : games) {
+          for (V7TrainingData& frame : game) {
+            if (frame.reserved[3] == 0.0f) continue;
+            for (float& p : frame.probabilities) {
+              if (p < 0.0f) continue;
+              exact.emplace_back(&p, p);
+              p = PackPolicies(p, p);
+            }
+          }
         }
       }
       for (size_t i = first; i < last; ++i) {
@@ -231,6 +263,7 @@ void Work(const std::vector<std::filesystem::path>& files,
         }
         std::filesystem::rename(partial, path);
       }
+      for (const auto& [p, value] : exact) *p = value;
     }
     std::lock_guard lock(totals->mutex);
     totals->games += last - first;
