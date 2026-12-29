@@ -120,7 +120,7 @@ struct InputsOutputs {
       wdl_cpu_softmax_ = std::make_unique<float[]>(maxBatchSize * 2);
     }
     if (value_outputs == rmob::kScoreClasses) {
-      value_without_mate_ = std::make_unique<float[]>(maxBatchSize);
+      scores_ = std::make_unique<float[]>(maxBatchSize * value_outputs);
     }
     ReportCUDAErrors(
         cudaEventCreateWithFlags(&upload_done_event_, cudaEventDisableTiming));
@@ -248,8 +248,8 @@ struct InputsOutputs {
   DataType* op_value_err_mem_gpu_ = nullptr;
 
   std::unique_ptr<float[]> wdl_cpu_softmax_;
-  // For the networks with a score head, see EvalResultPtr::g.
-  std::unique_ptr<float[]> value_without_mate_;
+  // For the networks with a score head, see NetworkComputation::GetScores().
+  std::unique_ptr<float[]> scores_;
 
   // memory needed to run the network owned by InputsOutputs when multi_stream
   // is enabled

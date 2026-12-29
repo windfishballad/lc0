@@ -141,6 +141,10 @@ int Cardinality() { return cardinality.load(std::memory_order_relaxed); }
 
 int Komi() { return komi_in_use.load(std::memory_order_relaxed); }
 
+int KomiToMove(const Position& pos) {
+  return pos.IsBlackToMove() ? -Komi() : Komi();
+}
+
 bool ParseKomi(std::string_view text, int* komi) {
   const bool negative = !text.empty() && text[0] == '-';
   std::string number(text.substr(negative));

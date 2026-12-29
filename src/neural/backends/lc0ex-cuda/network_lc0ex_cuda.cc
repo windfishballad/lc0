@@ -435,8 +435,9 @@ BackendAttributes MakeBackendAttributes(const WeightsFile& weights) {
 }
 
 // The logits are either a WDL or the ones of the reset mobility scores.
+// @scores gets the probabilities of the latter if it isn't null.
 void DecodeValue(std::span<const float> logits, float* q, float* d,
-                 float* g) {
+                 float* scores) {
   std::array<float, rmob::kScoreClasses> p;
   assert(logits.size() == kNumWdlOutputs || logits.size() == p.size());
   const float maximum = *std::max_element(logits.begin(), logits.end());
@@ -449,10 +450,8 @@ void DecodeValue(std::span<const float> logits, float* q, float* d,
   float draw = p[1];
   float loss = p[2];
   if (logits.size() == p.size()) {
-    rmob::ScoresToWDL(p.data(), rmob::IsActive(), &win, &draw, &loss);
-  }
-  if (g) {
-    *g = logits.size() == p.size() ? rmob::ValueWithoutMate(p.data()) : 0.0f;
+    rmob::ScoresToWDL(p.data(), rmob::IsActive(), 0, &win, &draw, &loss);
+    if (scores) std::copy(p.begin(), p.end(), scores);
   }
   if (q) *q = win - loss;
   if (d) *d = draw;
@@ -1045,7 +1044,7 @@ void Lc0exCudaBackendComputation::ComputeBlocking(
     DecodeValue(
         std::span<const float>(wdl.data() + sample * value_outputs,
                                value_outputs),
-        entry.result.q, entry.result.d, entry.result.g);
+        entry.result.q, entry.result.d, entry.result.scores);
     if (!entry.result.p.empty()) {
       DecodePolicy(
           entry,
@@ -1128,18 +1127,22 @@ class Lc0exCudaNetworkComputation final : public NetworkComputation {
     }
     q_.resize(batch_);
     d_.resize(batch_);
-    g_.resize(batch_);
+    const bool has_scores = value_outputs == rmob::kScoreClasses;
+    if (has_scores) scores_.resize(batch_ * value_outputs);
     for (std::size_t sample = 0; sample < batch_; ++sample) {
       DecodeValue(std::span<const float>(wdl.data() + sample * value_outputs,
                                          value_outputs),
-                  &q_[sample], &d_[sample], &g_[sample]);
+                  &q_[sample], &d_[sample],
+                  has_scores ? &scores_[sample * value_outputs] : nullptr);
     }
   }
 
   int GetBatchSize() const override { return static_cast<int>(batch_); }
   float GetQVal(int sample) const override { return q_[sample]; }
   float GetDVal(int sample) const override { return d_[sample]; }
-  float GetGVal(int sample) const override { return g_[sample]; }
+  const float* GetScores(int sample) const override {
+    return scores_.empty() ? nullptr : &scores_[sample * rmob::kScoreClasses];
+  }
   float GetEVal(int sample) const override {
     return err_.empty() ? 0.0f : err_[sample];
   }
@@ -1158,7 +1161,7 @@ class Lc0exCudaNetworkComputation final : public NetworkComputation {
   std::vector<float> policy_;
   std::vector<float> q_;
   std::vector<float> d_;
-  std::vector<float> g_;
+  std::vector<float> scores_;
   std::vector<float> mlh_;
   std::vector<float> err_;
 };

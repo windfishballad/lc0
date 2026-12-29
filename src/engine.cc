@@ -246,15 +246,14 @@ void Engine::EnsureRmobTablebasesLoaded() {
 
 void Engine::ConfigureRmob(const GoParams& params) {
   // The settings are used by the search, so it can't be running.
-  const bool was_active = rmob::IsActive();
-  if (params.rmob || was_active) EnsureSearchStopped();
+  if (params.rmob || rmob::IsActive()) EnsureSearchStopped();
   if (rmob::Configure(params.rmob, options_.Get<int>(kRmobProbeLimitId),
                       params.komi)) {
     // The values in the tree were for other rules.
     search_->NewGame();
+    // So were those of the networks with a score head.
+    if (backend_) backend_->ClearCache();
   }
-  // What the networks say about draws doesn't count in normal chess.
-  if (params.rmob != was_active && backend_) backend_->ClearCache();
 }
 
 // Initializes the search with either the specified position for the normal

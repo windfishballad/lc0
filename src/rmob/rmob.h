@@ -68,6 +68,8 @@ int Cardinality();
 // komi, draws if it is equal, and loses otherwise. If it is negative, Black has
 // to secure better, and White wins otherwise.
 int Komi();
+// The same for the side to move: positive if it has to secure better.
+int KomiToMove(const Position& pos);
 
 // Reads a komi, for instance 3.75, G3.75 or -3.75, in quarters of G. Returns
 // false if it isn't valid.
