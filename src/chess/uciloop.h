@@ -52,6 +52,8 @@ struct GoParams {
   bool infinite = false;
   std::vector<std::string> searchmoves = {};
   bool ponder = false;
+  // Play for reset mobility: "rmob" or "komi" in the command.
+  bool rmob = false;
   // Reset mobility komi, in quarters of G. 0 if there is none.
   int komi = 0;
 };

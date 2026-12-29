@@ -8,14 +8,47 @@ Lc0 is a UCI-compliant chess engine designed to play chess via neural network, s
 ## Reset mobility
 
 This fork can play for [reset mobility](https://wiki.chessdom.org/R-Mobility):
-if there is no mate, leave the opponent with as few legal moves as possible. It
-needs the tablebases made by [rmobTB](https://github.com/windfishballad/rmobTB).
-Without them it plays normal chess. All the search algorithms support it.
+if there is no mate, leave the opponent with as few legal moves as possible. All
+the search algorithms support it.
+
+### How to ask for it
+
+**Each `go` command says what to play for.** Without `rmob` or `komi`, the engine
+plays normal chess, and all the draws are worth 0:
+
+| Command | The engine plays for |
+| --- | --- |
+| `go nodes 10000` | normal chess |
+| `go nodes 10000 rmob` | the best reset mobility, whatever it is |
+| `go nodes 10000 komi 3.75` | the komi, see below. `rmob` is not needed |
+
+For instance, to analyse an endgame for reset mobility:
+
+```
+setoption name RmobPath value /tb/rmob:/tb/dto:/tb/xtra
+position fen 8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1
+go infinite rmob
+```
+
+- **Setting `RmobPath` is not enough:** it only loads the tablebases. With a plain
+  `go` they are not used.
+- `rmob` and `komi` work with all the other parameters, in any order. They count
+  for this `go` only: send them each time.
+- Send the game with `position ... moves ...`, as usual: the engine finds from the
+  moves which reset mobility was already obtained.
+- **From a GUI:** [this version of Cute
+  Chess](https://github.com/windfishballad/tceccutechess) adds them by itself in its
+  reset mobility games. Other GUIs send a plain `go`, so they get normal chess.
+
+### Options
+
+The tablebases made by [rmobTB](https://github.com/windfishballad/rmobTB) are not
+required, but the engine plays reset mobility much better with them.
 
 | UCI option | Default | Description |
 | --- | --- | --- |
 | `RmobPath` | | Folders of the `.rmob`, `.dto` and `.xtra` files, separated by `:` |
-| `RmobProbeLimit` | 6 | Largest number of pieces to probe, 0 to turn reset mobility off |
+| `RmobProbeLimit` | 6 | Largest number of pieces to probe, 0 to play without the tablebases |
 
 - A result of G has a Q of 2^(-2G): 1 for a mate, 0.5 for a stalemate, 0.25 for
   G1, and so on. The rest is the draw probability.
@@ -33,6 +66,7 @@ Without them it plays normal chess. All the search algorithms support it.
 - With a komi, `go nodes 10000 komi 3.75`, White has to get a better reset
   mobility than G3.75, otherwise Black wins. With exactly the komi it is a draw.
   If it is negative, Black has to get better. It is a multiple of 0.25 below 64.
+  `komi 0` is the same as `rmob`.
 - Self-play and the training tools still use the normal rules.
 - liblzma is needed to build, and Windows is not supported.
 

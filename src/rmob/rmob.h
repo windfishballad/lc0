@@ -45,20 +45,23 @@ class SyzygyTablebase;
 //
 // The tablebases and the settings are global, as in the engine there is only
 // one search at a time. They must not be changed during a search. Everything
-// here gives the normal rules of chess as long as there are no tablebases.
+// here gives the normal rules of chess unless reset mobility is active, whether
+// there are tablebases or not.
 namespace lczero::rmob {
 
 // Opens the tables of a list of folders separated by ':'. Returns the number of
 // pieces of the largest table, 0 if there is none.
 int LoadTablebases(const std::string& paths);
 
-// Settings for the next search. @komi is in quarters of G, 0 if there is none.
+// Settings for the next search. If it isn't @active, it plays normal chess and
+// the tablebases are not used. @komi is in quarters of G, 0 if there is none.
 // Returns whether anything changed: the values of an old tree are wrong then.
-bool Configure(int probe_limit, int komi);
+bool Configure(bool active, int probe_limit, int komi);
 
+// Whether the search plays for reset mobility, with or without tablebases.
+bool IsActive();
 // Largest number of pieces of the tablebases in use, 0 without them.
 int Cardinality();
-inline bool IsActive() { return Cardinality() > 0; }
 
 // With a komi, White wins if it has secured a better reset mobility than the
 // komi, draws if it is equal, and loses otherwise. If it is negative, Black has

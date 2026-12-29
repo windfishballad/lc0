@@ -52,7 +52,7 @@ constexpr int kDefaultTrackedMobility = 5;
 constexpr int kMaxTrackedMobility = 63;
 
 // Largest number of legal moves for which positions track the accrual. 0 if
-// there are no reset mobility tablebases: nothing is computed then.
+// it plays normal chess: nothing is computed then.
 inline std::atomic<int> g_tracked_mobility{0};
 inline int TrackedMobility() {
   return g_tracked_mobility.load(std::memory_order_relaxed);
