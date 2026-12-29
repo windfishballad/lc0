@@ -33,7 +33,7 @@
 #include "neural/network_legacy.h"
 #include "neural/tables/attention_policy_map.h"
 #include "neural/tables/policy_map.h"
-#include "rmob/accrual.h"
+#include "rmob/rmob.h"
 
 #ifdef USE_DNNL
 #include <omp.h>
@@ -760,7 +760,7 @@ void BlasComputation<use_eigen>::ComputeBlocking() {
         SoftmaxActivation(outputs, &wdl[j * outputs], wdl_softmax.data());
         if (outputs == rmob::kScoreClasses) {
           float w, d, l;
-          rmob::ScoresToWDL(wdl_softmax.data(), &w, &d, &l);
+          rmob::ScoresToWDL(wdl_softmax.data(), rmob::IsActive(), &w, &d, &l);
           g_values_.push_back(rmob::ValueWithoutMate(wdl_softmax.data()));
           wdl_softmax = {w, d, l};
         }

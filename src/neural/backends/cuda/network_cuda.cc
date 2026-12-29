@@ -40,7 +40,7 @@
 #include "neural/network_legacy.h"
 #include "neural/tables/attention_policy_map.h"
 #include "neural/tables/policy_map.h"
-#include "rmob/accrual.h"
+#include "rmob/rmob.h"
 #include "utils/exception.h"
 #include "utils/fp16_utils.h"
 #include "utils/trace.h"
@@ -1139,7 +1139,7 @@ class CudaNetwork : public Network {
           for (float& score : scores) sum += score = std::exp(score - max);
           for (float& score : scores) score /= sum;
           float w, d, l;
-          rmob::ScoresToWDL(scores, &w, &d, &l);
+          rmob::ScoresToWDL(scores, rmob::IsActive(), &w, &d, &l);
           wdl[2 * i + 0] = w - l;
           wdl[2 * i + 1] = d;
           io->value_without_mate_[i] = rmob::ValueWithoutMate(scores);

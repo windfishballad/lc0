@@ -53,17 +53,17 @@ const OptionId kRmobTablebaseId{
      .uci_option = "RmobPath",
      .help_text =
          "List of reset mobility tablebase directories, list entries separated "
-         "by \":\". With these tables the engine plays for reset mobility: "
-         "draws are worth more or less depending on the number of legal moves "
-         "that the sides have left to each other since the last capture or "
-         "pawn move.",
+         "by \":\". They are used if the go command has \"rmob\" or \"komi\": the "
+         "engine then plays for reset mobility, and draws are worth more or "
+         "less depending on the number of legal moves that the sides have left "
+         "to each other since the last capture or pawn move.",
      .visibility = OptionId::kAlwaysVisible}};
 const OptionId kRmobProbeLimitId{
     {.long_flag = "rmob-probe-limit",
      .uci_option = "RmobProbeLimit",
      .help_text = "Largest number of pieces of the positions for which reset "
                   "mobility tablebases are used. There is no 50-move rule in "
-                  "these positions. 0 gives the normal rules of chess.",
+                  "these positions. 0: play without the tablebases.",
      .visibility = OptionId::kAlwaysVisible}};
 const OptionId kStrictUciTiming{
     {.long_flag = "strict-uci-timing",
@@ -237,8 +237,7 @@ void Engine::EnsureRmobTablebasesLoaded() {
     CERR << "Loading reset mobility tablebases from " << paths;
   }
   const int pieces = rmob::LoadTablebases(paths);
-  has_rmob_tb_ = pieces > 0;
-  if (has_rmob_tb_) {
+  if (pieces > 0) {
     CERR << "Found reset mobility tablebases up to " << pieces << " pieces.";
   } else if (!paths.empty()) {
     CERR << "Failed to load reset mobility tablebases!";
@@ -247,16 +246,15 @@ void Engine::EnsureRmobTablebasesLoaded() {
 
 void Engine::ConfigureRmob(const GoParams& params) {
   // The settings are used by the search, so it can't be running.
-  if (has_rmob_tb_ || rmob::IsActive()) EnsureSearchStopped();
-  if (rmob::Configure(options_.Get<int>(kRmobProbeLimitId), params.komi)) {
+  const bool was_active = rmob::IsActive();
+  if (params.rmob || was_active) EnsureSearchStopped();
+  if (rmob::Configure(params.rmob, options_.Get<int>(kRmobProbeLimitId),
+                      params.komi)) {
     // The values in the tree were for other rules.
     search_->NewGame();
   }
-  if (params.komi != 0 && !rmob::IsActive()) {
-    std::vector<ThinkingInfo> infos(1);
-    infos[0].comment = "komi ignored without reset mobility tablebases";
-    uci_forwarder_->OutputThinkingInfo(&infos);
-  }
+  // What the networks say about draws doesn't count in normal chess.
+  if (params.rmob != was_active && backend_) backend_->ClearCache();
 }
 
 // Initializes the search with either the specified position for the normal

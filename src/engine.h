@@ -84,7 +84,6 @@ class Engine : public EngineControllerBase {
   std::unique_ptr<SyzygyTablebase> syzygy_tb_;  // absl_nullable
 
   std::string previous_rmob_paths_;
-  bool has_rmob_tb_ = false;
 
   // Whether the last `go` was answered by the reset mobility tablebases, without
   // a search. The best move is kept until `stop` for `go infinite` and
