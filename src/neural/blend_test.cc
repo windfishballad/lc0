@@ -95,6 +95,28 @@ TEST(Blend, ValueWithoutMate) {
   EXPECT_NEAR(w - l, 0.4 + 0.4 * rmob::ScoresWithoutMate(p.data(), 0).value, 1e-6);
 }
 
+TEST(Blend, Sharpening) {
+  // Nothing without a ratio, and extreme values stay as they are.
+  float q = 0.3f, d = 0.5f;
+  SharpenWDL({}, &q, &d);
+  EXPECT_EQ(q, 0.3f);
+  EXPECT_EQ(d, 0.5f);
+  q = 1.0f, d = 0.0f;
+  SharpenWDL({.ratio = 0.25f}, &q, &d);
+  EXPECT_EQ(q, 1.0f);
+  // An equal position: W = 0.2 is 1 / (1 + e^(1/s)), 1/s = ln 4. With a quarter
+  // of s, W = 1 / (1 + 4^4).
+  q = 0.0f, d = 0.6f;
+  SharpenWDL({.ratio = 0.25f}, &q, &d);
+  EXPECT_NEAR(q, 0.0f, 1e-5);
+  EXPECT_NEAR(d, 1.0f - 2.0f / 257.0f, 1e-4);
+  // A nearly won one becomes even better.
+  q = 0.7f, d = 0.28f;
+  SharpenWDL({.ratio = 0.5f}, &q, &d);
+  EXPECT_GT(q, 0.7f);
+  EXPECT_LE(q + d, 1.0f);
+}
+
 TEST(Blend, Komi) {
   std::vector<float> p(rmob::kScoreClasses, 0.0f);
   p[0] = 0.5f;   // Mate, only for the network of the scores.

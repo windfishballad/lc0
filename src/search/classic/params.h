@@ -36,6 +36,15 @@ namespace classic {
 
 enum class ContemptMode { PLAY, WHITE, BLACK, NONE };
 
+// How much the WDL options of the search sharpen the WDL without contempt: the
+// ratio for the logistic scale, and its largest value. 1 without these options.
+struct WDLSharpening {
+  float ratio = 1.0f;
+  float max_s = 1.4f;
+  bool operator==(const WDLSharpening&) const = default;
+};
+WDLSharpening GetWDLSharpening(const OptionsDict& options);
+
 class BaseSearchParams {
  public:
   BaseSearchParams(const OptionsDict& options);

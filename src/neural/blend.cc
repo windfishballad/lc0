@@ -37,10 +37,30 @@
 #include "neural/shared_params.h"
 #include "rmob/rmob.h"
 #include "utils/atomic_vector.h"
+#include "utils/fastmath.h"
 #include "utils/logging.h"
 #include "utils/trace.h"
 
 namespace lczero {
+
+void SharpenWDL(const classic::WDLSharpening& sharpening, float* q, float* d) {
+  if (sharpening.ratio == 1.0f) return;
+  const float w = (1.0f + *q - *d) / 2;
+  const float l = (1.0f - *q - *d) / 2;
+  // Too extreme values stay as they are.
+  constexpr float kEps = 0.0001f;
+  if (std::min({w, *d, l}) <= kEps || std::max({w, *d, l}) >= 1.0f - kEps) {
+    return;
+  }
+  const float a = FastLog(1 / l - 1);
+  const float b = FastLog(1 / w - 1);
+  const float mu = (a - b) / (a + b);
+  const float s = std::min(sharpening.max_s, 2 / (a + b)) * sharpening.ratio;
+  const float new_w = FastLogistic((-1.0f + mu) / s);
+  const float new_l = FastLogistic((-1.0f - mu) / s);
+  *q = new_w - new_l;
+  *d = std::max(0.0f, 1.0f - new_w - new_l);
+}
 
 void BlendResults(const BlendWeights& weights, const EvalResult& rmob,
                   const rmob::WithoutMate& without_mate, bool has_komi,
@@ -70,12 +90,15 @@ class Blend : public Backend {
       : main_backend_(
             options.Get<std::string>(SharedBackendParams::kBackendId)),
         rmob_backend_(RmobBackendName(options)) {
-    main_ = AddKomi(BackendManager::Get()->CreateFromName(main_backend_, options));
+    main_ = AddRescoring(
+        BackendManager::Get()->CreateFromName(main_backend_, options), options);
     OptionsDict rmob_options(&options);
     SetRmobOptions(&rmob_options);
-    rmob_ = AddKomi(
-        BackendManager::Get()->CreateFromName(rmob_backend_, rmob_options));
+    rmob_ = AddRescoring(
+        BackendManager::Get()->CreateFromName(rmob_backend_, rmob_options),
+        rmob_options);
     attributes_ = main_->GetAttributes();
+    main_has_scores_ = attributes_.has_accrual_input;
     const BackendAttributes rmob = rmob_->GetAttributes();
     if (!attributes_.has_wdl || !rmob.has_wdl) {
       throw Exception("The networks of a blend need a WDL output.");
@@ -112,6 +135,11 @@ class Blend : public Backend {
     return UPDATE_OK;
   }
 
+  bool IsSameConfiguration(const OptionsDict& options) const override {
+    return Backend::IsSameConfiguration(options) &&
+           classic::GetWDLSharpening(options) == sharpening_;
+  }
+
  private:
   static std::string RmobBackendName(const OptionsDict& options) {
     const auto name =
@@ -142,6 +170,7 @@ class Blend : public Backend {
         options.Get<float>(SharedBackendParams::kRmobPolicyWeightId),
         options.Get<float>(SharedBackendParams::kRmobValueWeightId),
         options.Get<float>(SharedBackendParams::kRmobDrawWeightId)};
+    sharpening_ = classic::GetWDLSharpening(options);
   }
 
   const std::string main_backend_;
@@ -150,7 +179,9 @@ class Blend : public Backend {
   std::unique_ptr<Backend> rmob_;
   BackendAttributes attributes_;
   bool has_scores_;
+  bool main_has_scores_;
   BlendWeights weights_;
+  classic::WDLSharpening sharpening_;
 
   friend class BlendComputation;
 };
@@ -200,6 +231,10 @@ class BlendComputation : public BackendComputation {
     callback(ComputationEvent::FIRST_BACKEND_IDLE);
     if (!use_rmob_) return;
     for (Entry& entry : entries_) {
+      // The value of a main network with a score head is already complete.
+      if (!blend_->main_has_scores_) {
+        SharpenWDL(blend_->sharpening_, entry.result.q, entry.result.d);
+      }
       const auto without_mate =
           blend_->has_scores_ ? rmob::ScoresWithoutMate(entry.scores, entry.komi)
                               : rmob::WithoutMate{};
@@ -229,10 +264,13 @@ std::unique_ptr<BackendComputation> Blend::CreateComputation() {
   return std::make_unique<BlendComputation>(this);
 }
 
-class KomiComputation : public BackendComputation {
+class RescoringComputation : public BackendComputation {
  public:
-  KomiComputation(std::unique_ptr<BackendComputation> wrapped, int max_batch)
-      : wrapped_(std::move(wrapped)), entries_(max_batch) {}
+  RescoringComputation(std::unique_ptr<BackendComputation> wrapped,
+                       int max_batch, const classic::WDLSharpening& sharpening)
+      : wrapped_(std::move(wrapped)),
+        sharpening_(sharpening),
+        entries_(max_batch) {}
 
   size_t UsedBatchSize() const override { return wrapped_->UsedBatchSize(); }
 
@@ -248,10 +286,14 @@ class KomiComputation : public BackendComputation {
   void ComputeBlocking(ComputationCallback callback) override {
     wrapped_->ComputeBlocking(callback);
     for (const Entry& entry : entries_) {
+      const float* scores = entry.result.scores;
       float w, d, l;
-      rmob::ScoresToWDL(entry.result.scores, true, entry.komi, &w, &d, &l);
-      if (entry.result.q) *entry.result.q = w - l;
-      if (entry.result.d) *entry.result.d = d;
+      rmob::ScoresToWDL(scores, /* active */ false, /* komi */ 0, &w, &d, &l);
+      float q = w - l;
+      SharpenWDL(sharpening_, &q, &d);
+      const auto without_mate = rmob::ScoresWithoutMate(scores, entry.komi);
+      if (entry.result.q) *entry.result.q = q + d * without_mate.value;
+      if (entry.result.d) *entry.result.d = d * without_mate.draw;
     }
   }
 
@@ -263,40 +305,50 @@ class KomiComputation : public BackendComputation {
   };
 
   std::unique_ptr<BackendComputation> wrapped_;
+  const classic::WDLSharpening sharpening_;
   AtomicVector<Entry> entries_;
 };
 
-class KomiBackend : public Backend {
+class Rescoring : public Backend {
  public:
-  explicit KomiBackend(std::unique_ptr<Backend> wrapped)
-      : wrapped_(std::move(wrapped)) {}
+  Rescoring(std::unique_ptr<Backend> wrapped, const OptionsDict& options)
+      : wrapped_(std::move(wrapped)),
+        sharpening_(classic::GetWDLSharpening(options)) {}
 
   BackendAttributes GetAttributes() const override {
     return wrapped_->GetAttributes();
   }
   std::unique_ptr<BackendComputation> CreateComputation() override {
     auto computation = wrapped_->CreateComputation();
-    if (rmob::Komi() == 0) return computation;
-    return std::make_unique<KomiComputation>(
-        std::move(computation), wrapped_->GetAttributes().maximum_batch_size);
+    // In normal chess the search sharpens.
+    if (!rmob::IsActive() || (rmob::Komi() == 0 && sharpening_.ratio == 1.0f)) {
+      return computation;
+    }
+    return std::make_unique<RescoringComputation>(
+        std::move(computation), wrapped_->GetAttributes().maximum_batch_size,
+        sharpening_);
   }
   UpdateConfigurationResult UpdateConfiguration(
       const OptionsDict& options) override {
+    sharpening_ = classic::GetWDLSharpening(options);
     return wrapped_->UpdateConfiguration(options);
   }
   bool IsSameConfiguration(const OptionsDict& options) const override {
-    return wrapped_->IsSameConfiguration(options);
+    return wrapped_->IsSameConfiguration(options) &&
+           classic::GetWDLSharpening(options) == sharpening_;
   }
 
  private:
   std::unique_ptr<Backend> wrapped_;
+  classic::WDLSharpening sharpening_;
 };
 
 }  // namespace
 
-std::unique_ptr<Backend> AddKomi(std::unique_ptr<Backend> backend) {
+std::unique_ptr<Backend> AddRescoring(std::unique_ptr<Backend> backend,
+                                      const OptionsDict& options) {
   if (!backend->GetAttributes().has_accrual_input) return backend;
-  return std::make_unique<KomiBackend>(std::move(backend));
+  return std::make_unique<Rescoring>(std::move(backend), options);
 }
 
 std::unique_ptr<Backend> CreateBlend(const OptionsDict& options) {

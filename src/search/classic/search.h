@@ -37,6 +37,7 @@
 #include "chess/callbacks.h"
 #include "chess/uciloop.h"
 #include "neural/backend.h"
+#include "rmob/rmob.h"
 #include "search/classic/node.h"
 #include "search/classic/params.h"
 #include "search/classic/stoppers/timemgr.h"
@@ -202,6 +203,18 @@ class Search {
 
   std::vector<std::pair<Node*, int>> shared_collisions_
       GUARDED_BY(nodes_mutex_);
+
+  // Networks with a score head, or with one beside them, already sharpen the WDL
+  // of normal chess before they add what the reset mobility scores are worth.
+  bool IsWDLSharpened() const {
+    return rmob::IsActive() && backend_attributes_.has_accrual_input;
+  }
+  float WDLRescaleRatio() const {
+    return IsWDLSharpened() ? 1.0f : params_.GetWDLRescaleRatio();
+  }
+  float WDLRescaleDiff() const {
+    return IsWDLSharpened() ? 0.0f : params_.GetWDLRescaleDiff();
+  }
 
   std::unique_ptr<UciResponder> uci_responder_;
   ContemptMode contempt_mode_;

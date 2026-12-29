@@ -41,6 +41,7 @@
 
 #include "chess/callbacks.h"
 #include "neural/backend.h"
+#include "rmob/rmob.h"
 #include "search/classic/stoppers/timemgr.h"
 #include "search/dag_classic/node.h"
 #include "search/dag_classic/params.h"
@@ -412,6 +413,18 @@ class Search {
   alignas(kCacheLineSize) std::atomic<int> backend_waiting_counter_{0};
   alignas(kCacheLineSize) WaitableAtomic<int> thread_count_{0};
   int total_workers_ = 0;
+
+  // Networks with a score head, or with one beside them, already sharpen the WDL
+  // of normal chess before they add what the reset mobility scores are worth.
+  bool IsWDLSharpened() const {
+    return rmob::IsActive() && backend_attributes_.has_accrual_input;
+  }
+  float WDLRescaleRatio() const {
+    return IsWDLSharpened() ? 1.0f : params_.GetWDLRescaleRatio();
+  }
+  float WDLRescaleDiff() const {
+    return IsWDLSharpened() ? 0.0f : params_.GetWDLRescaleDiff();
+  }
 
   std::unique_ptr<UciResponder> uci_responder_;
   ContemptMode contempt_mode_;
