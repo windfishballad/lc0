@@ -217,6 +217,21 @@ class Node {
   // * N (+=1)
   // * N-in-flight (-=1)
   void FinalizeScoreUpdate(float v, float d, float m, int multivisit);
+  // Instead of the average: Q of the best visited child if it is better for the
+  // side to move than the own network value, or if all children are visited.
+  // Otherwise the own network value.
+  // With @always the best visited child counts even if it is worse.
+  void SetBestChildQ(bool always);
+  float GetNetWL() const { return net_wl_; }
+  double GetAverageWL() const { return IsTerminal() ? wl_ : avg_wl_; }
+  // Mix of the average and of the best visited child. The average is kept
+  // apart: RestoreAverage() before updates of it, MixBestChildQ() after them.
+  void RestoreAverage();
+  void MixBestChildQ(float share);
+  // Instead: power mean, weighted by visits, of the values from 0 to 1 of the
+  // children for the side to move. The own network value counts as one visit,
+  // as in the average: 1 is the average.
+  void SetPowerMeanQ(float power);
   // Like FinalizeScoreUpdate, but it updates n existing visits by delta amount.
   void AdjustForTerminal(float v, float d, float m, int multivisit);
   // Revert visits to a node which ended in a now reverted terminal.
@@ -319,6 +334,13 @@ class Node {
   // but not finished). This value is added to n during selection which node
   // to pick in MCTS, and also when selecting the best move.
   uint32_t n_in_flight_ = 0;
+  // Value of the first visit, i.e. of the network. Same side as wl_.
+  float net_wl_ = 0.0f;
+  float net_d_ = 0.0f;
+  float net_m_ = 0.0f;
+  float avg_d_ = 0.0f;
+  float avg_m_ = 0.0f;
+  double avg_wl_ = 0.0;
 
   // 2 byte fields.
   // Index of this node is parent's edge list.
@@ -358,7 +380,7 @@ class Node {
 #if defined(__i386__) || (defined(__arm__) && !defined(__aarch64__))
 static_assert(sizeof(Node) == 48, "Unexpected size of Node for 32bit compile");
 #else
-static_assert(sizeof(Node) == 64, "Unexpected size of Node");
+static_assert(sizeof(Node) == 96, "Unexpected size of Node");
 #endif
 
 // Contains Edge and Node pair and set of proxy functions to simplify access

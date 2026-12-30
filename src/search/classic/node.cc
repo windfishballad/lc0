@@ -356,6 +356,9 @@ void Node::MakeNotTerminal() {
     // Recompute with current eval (instead of network's) and children's eval.
     wl_ /= n_;
     d_ /= n_;
+    avg_wl_ = wl_;
+    avg_d_ = d_;
+    avg_m_ = m_;
   }
 }
 
@@ -378,7 +381,69 @@ bool Node::TryStartScoreUpdate() {
 
 void Node::CancelScoreUpdate(int multivisit) { n_in_flight_ -= multivisit; }
 
+void Node::RestoreAverage() {
+  if (IsTerminal() || n_ == 0) return;
+  wl_ = avg_wl_;
+  d_ = avg_d_;
+  m_ = avg_m_;
+}
+
+void Node::MixBestChildQ(float share) {
+  if (IsTerminal()) return;
+  avg_wl_ = wl_;
+  avg_d_ = d_;
+  avg_m_ = m_;
+  if (n_ == 0) return;
+  const Node* best = nullptr;
+  for (const auto* child : VisitedNodes()) {
+    if (!best || child->wl_ > best->wl_) best = child;
+  }
+  if (!best) return;
+  wl_ += share * (-best->wl_ - wl_);
+  d_ += share * (best->d_ - d_);
+  m_ += share * (best->m_ + 1.0f - m_);
+}
+
+void Node::SetPowerMeanQ(float power) {
+  if (IsTerminal()) return;
+  avg_wl_ = wl_;
+  avg_d_ = d_;
+  avg_m_ = m_;
+  if (n_ == 0) return;
+  double sum = std::pow((1.0 - net_wl_) / 2, power);
+  double visits = 1.0;
+  for (const auto* child : VisitedNodes()) {
+    sum += child->n_ * std::pow((1.0 + child->wl_) / 2, power);
+    visits += child->n_;
+  }
+  wl_ = 1.0 - 2.0 * std::pow(sum / visits, 1.0 / power);
+}
+
+void Node::SetBestChildQ(bool always) {
+  if (IsTerminal() || n_ == 0) return;
+  const Node* best = nullptr;
+  int visited = 0;
+  for (const auto* child : VisitedNodes()) {
+    ++visited;
+    if (!best || child->wl_ > best->wl_) best = child;
+  }
+  if (best && (always || visited == num_edges_ || best->wl_ > -net_wl_)) {
+    wl_ = -best->wl_;
+    d_ = best->d_;
+    m_ = best->m_ + 1.0f;
+  } else {
+    wl_ = net_wl_;
+    d_ = net_d_;
+    m_ = net_m_;
+  }
+}
+
 void Node::FinalizeScoreUpdate(float v, float d, float m, int multivisit) {
+  if (n_ == 0) {
+    net_wl_ = v;
+    net_d_ = d;
+    net_m_ = m;
+  }
   // Recompute Q.
   wl_ += multivisit * (v - wl_) / (n_ + multivisit);
   d_ += multivisit * (d - d_) / (n_ + multivisit);

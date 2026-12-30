@@ -472,12 +472,18 @@ inline float GetFpu(const SearchParams& params, const Node* node,
              : -node->GetQ(-draw_score) - value * std::sqrt(visited_pol);
 }
 
+// q: value of the node for its side to move
 inline float ComputeCpuct(const SearchParams& params, uint32_t N,
-                          bool is_root_node) {
+                          bool is_root_node, float q) {
   const float init = params.GetCpuct(is_root_node);
   const float k = params.GetCpuctFactor(is_root_node);
   const float base = params.GetCpuctBase(is_root_node);
-  return init + (k ? k * FastLog((N + base) / base) : 0.0f);
+  const float cpuct = init + (k ? k * FastLog((N + base) / base) : 0.0f);
+  const float slope = params.GetCpuctWinSlope();
+  if (slope == 0.0f || (!is_root_node && params.GetCpuctWinSlopeRootOnly())) {
+    return cpuct;
+  }
+  return cpuct * std::exp(-slope * q);
 }
 }  // namespace
 
@@ -491,7 +497,9 @@ std::vector<std::string> Search::GetVerboseStats(const Node* node) const {
   const bool is_black_to_move = (played_history_.IsBlackToMove() == is_root);
   const float draw_score = GetDrawScore(is_odd_depth);
   const float fpu = GetFpu(params_, node, is_root, draw_score);
-  const float cpuct = ComputeCpuct(params_, node->GetN(), is_root);
+  const float cpuct = ComputeCpuct(
+      params_, node->GetN(), is_root,
+      -node->GetQ(-draw_score));
   const float U_coeff =
       cpuct * std::sqrt(std::max(node->GetChildrenVisits(), 1u));
   std::vector<std::tuple<uint32_t, float, EdgeAndNode>> edges;
@@ -602,8 +610,108 @@ std::vector<std::string> Search::GetVerboseStats(const Node* node) const {
   return infos;
 }
 
+namespace {
+// Test of BestChildQ: is every Q the one the rule gives, and how much is hidden
+// by the network value.
+struct BestChildCheck {
+  int nodes = 0, wrong = 0, big = 0, hidden = 0;
+  double hidden_sum = 0;
+  void Walk(const Node* n, bool always) {
+    if (n->GetN() == 0 || n->IsTerminal() || !n->HasChildren()) return;
+    float best = -2;
+    int visited = 0;
+    for (const auto& e : n->Edges()) {
+      if (e.GetN() == 0) continue;
+      ++visited;
+      best = std::max(best, e.GetWL(0));
+      Walk(e.node(), always);
+    }
+    ++nodes;
+    const float net = -n->GetNetWL();
+    const bool take =
+        visited && (always || visited == n->GetNumEdges() || best > net);
+    if (std::abs((take ? best : net) + n->GetWL()) > 1e-4) ++wrong;
+    if (n->GetN() >= 20) {
+      ++big;
+      if (best < net && !take) {
+        ++hidden;
+        hidden_sum += net - best;
+      }
+    }
+  }
+};
+}  // namespace
+
 void Search::SendMovesStats() const REQUIRES(counters_mutex_) {
   auto move_stats = GetVerboseStats(root_node_);
+  if (params_.GetVerboseStats() && params_.GetPowerMeanQ() > 0) {
+    // Checked another way than it is computed: with logarithms.
+    int nodes = 0, wrong = 0, wrong_average = 0;
+    double lift = 0;
+    const double p = params_.GetPowerMeanQ();
+    auto walk = [&](auto&& self, const Node* n) -> void {
+      if (n->GetN() == 0 || n->IsTerminal() || !n->HasChildren()) return;
+      double average = -n->GetNetWL(), visits = 1;
+      double sum = std::exp(p * std::log((1 - n->GetNetWL()) / 2 + 1e-12));
+      for (const auto& e : n->Edges()) {
+        if (e.GetN() == 0) continue;
+        const double q = e.GetWL(0);
+        average += e.GetN() * e.node()->GetAverageWL();
+        sum += e.GetN() * std::exp(p * std::log((1 + q) / 2 + 1e-12));
+        visits += e.GetN();
+        self(self, e.node());
+      }
+      ++nodes;
+      const double q = 2 * std::exp(std::log(sum / visits) / p) - 1;
+      if (std::abs(q + n->GetWL()) > 1e-4) ++wrong;
+      if (std::abs(average / visits + n->GetAverageWL()) > 1e-3) {
+        ++wrong_average;
+      }
+      if (n == root_node_) lift = -n->GetWL() + n->GetAverageWL();
+    };
+    walk(walk, root_node_);
+    std::ostringstream s;
+    s << "check: nodes " << nodes << " wrong power mean " << wrong
+      << " wrong average " << wrong_average << " | root above the average by "
+      << lift;
+    move_stats.push_back(s.str());
+  }
+  if (params_.GetVerboseStats() && params_.GetBestChildQShare() > 0) {
+    int nodes = 0, wrong_mix = 0, wrong_average = 0;
+    const float share = params_.GetBestChildQShare();
+    auto walk = [&](auto&& self, const Node* n) -> void {
+      if (n->GetN() == 0 || n->IsTerminal() || !n->HasChildren()) return;
+      double best = -2, sum = n->GetNetWL();
+      uint32_t visits = 1;
+      for (const auto& e : n->Edges()) {
+        if (e.GetN() == 0) continue;
+        best = std::max<double>(best, e.GetWL(0));
+        sum -= e.node()->GetAverageWL() * e.GetN();
+        visits += e.GetN();
+        self(self, e.node());
+      }
+      ++nodes;
+      const double avg = n->GetAverageWL();
+      const double q = best < -1 ? avg : (1 - share) * avg - share * best;
+      if (std::abs(q - n->GetWL()) > 1e-4) ++wrong_mix;
+      if (std::abs(sum / visits - avg) > 1e-3) ++wrong_average;
+    };
+    walk(walk, root_node_);
+    std::ostringstream s;
+    s << "check: nodes " << nodes << " wrong mix " << wrong_mix
+      << " wrong average " << wrong_average;
+    move_stats.push_back(s.str());
+  }
+  if (params_.GetVerboseStats() && params_.GetBestChildQ()) {
+    BestChildCheck c;
+    c.Walk(root_node_, params_.GetBestChildQAlways());
+    std::ostringstream s;
+    s << "check: nodes " << c.nodes << " wrong " << c.wrong
+      << " | with 20+ visits " << c.big << " of them all tried moves worse than "
+      << "the network value " << c.hidden << " by on average "
+      << (c.hidden ? c.hidden_sum / c.hidden : 0);
+    move_stats.push_back(s.str());
+  }
 
   if (params_.GetVerboseStats()) {
     std::vector<ThinkingInfo> infos;
@@ -1596,9 +1704,15 @@ void SearchWorker::EnsureNodeTwoFoldCorrectForDepth(Node* child_node,
          node_to_revert = node_to_revert->GetParent()) {
       // Revert all visits on twofold draw when making it non terminal. It has a
       // WL with reset mobility, its sign switches at each depth.
+      const float share = params_.GetBestChildQShare();
+      const float power = params_.GetPowerMeanQ();
+      if (share > 0 || power > 0) node_to_revert->RestoreAverage();
       node_to_revert->RevertTerminalVisits(depth_counter % 2 ? -wl : wl, d,
                                            m + (float)depth_counter,
                                            terminal_visits);
+      if (share > 0) node_to_revert->MixBestChildQ(share);
+      if (power > 0) node_to_revert->SetPowerMeanQ(power);
+      if (params_.GetBestChildQ()) node_to_revert->SetBestChildQ(params_.GetBestChildQAlways());
       depth_counter++;
       // Even if original tree still exists, we don't want to revert
       // more than until new root.
@@ -1760,7 +1874,8 @@ void SearchWorker::PickNodesToExtendTask(
         }
       }
 
-      const float cpuct = ComputeCpuct(params_, node->GetN(), is_root_node);
+      const float cpuct = ComputeCpuct(
+          params_, node->GetN(), is_root_node, -node->GetQ(-draw_score));
       const float puct_mult =
           cpuct * std::sqrt(std::max(node->GetChildrenVisits(), 1u));
       int cache_filled_idx = -1;
@@ -2122,7 +2237,8 @@ int SearchWorker::PrefetchIntoCache(Node* node, int budget, bool is_odd_depth) {
   typedef std::pair<float, EdgeAndNode> ScoredEdge;
   std::vector<ScoredEdge> scores;
   const float cpuct =
-      ComputeCpuct(params_, node->GetN(), node == search_->root_node_);
+      ComputeCpuct(params_, node->GetN(), node == search_->root_node_,
+                   -node->GetQ(-draw_score));
   const float puct_mult =
       cpuct * std::sqrt(std::max(node->GetChildrenVisits(), 1u));
   const float fpu =
@@ -2308,12 +2424,18 @@ void SearchWorker::DoBackupUpdateSingleNode(
       const auto [lower, upper] = n->GetBounds();
       rmob::ClampBackup(lower, upper, &v, &v_delta);
     }
+    const float share = params_.GetBestChildQShare();
+    const float power = params_.GetPowerMeanQ();
+    if (share > 0 || power > 0) n->RestoreAverage();
     n->FinalizeScoreUpdate(v, d, m, node_to_process.multivisit);
     if (n_to_fix > 0 && !n->IsTerminal()) {
       n->AdjustForTerminal(v_delta, d_delta, m_delta, n_to_fix);
     }
+    if (params_.GetBestChildQ()) n->SetBestChildQ(params_.GetBestChildQAlways());
     // The bounds can be more recent than the previous visits.
     if (n->HasBounds()) n->ClampToBounds();
+    if (share > 0) n->MixBestChildQ(share);
+    if (power > 0) n->SetPowerMeanQ(power);
     if (n->GetN() >= solid_threshold) {
       if (n->MakeSolid() && n == search_->root_node_) {
         // If we make the root solid, the current_best_edge_ becomes invalid and
@@ -2326,6 +2448,8 @@ void SearchWorker::DoBackupUpdateSingleNode(
     // Nothing left to do without ancestors to update.
     if (!p) break;
 
+    // Changes of the parent are relative to its average.
+    if (share > 0 || power > 0) p->RestoreAverage();
     bool old_update_parent_bounds = update_parent_bounds;
     // If parent already is terminal further adjustment is not required.
     if (p->IsTerminal()) n_to_fix = 0;

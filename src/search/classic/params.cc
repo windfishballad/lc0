@@ -218,6 +218,30 @@ const OptionId BaseSearchParams::kRootHasOwnCpuctParamsId{
          "parameters. Otherwise, they are the same as for the rest of nodes. "
          "Temporary flag for transition to a new version.",
      .visibility = OptionId::kProOnly}};
+const OptionId BaseSearchParams::kBestChildQId{
+    "best-child-q", "BestChildQ",
+    "Classic search only: Q of a node is the one of its best child if that is "
+    "better than the network value of the node or if all children are visited, "
+    "otherwise the network value, instead of the average."};
+const OptionId BaseSearchParams::kBestChildQShareId{
+    "best-child-q-share", "BestChildQShare",
+    "Classic search only: share of the best visited child in Q, the rest is "
+    "the usual average. 0 = off."};
+const OptionId BaseSearchParams::kCpuctWinSlopeId{
+    "cpuct-win-slope", "CPuctWinSlope",
+    "Cpuct is multiplied by exp(-this * Q), Q from -1 to 1 for the side to "
+    "move of the node: who is winning checks the best move, who is losing "
+    "looks for something else. 0: the same cpuct everywhere."};
+const OptionId BaseSearchParams::kCpuctWinSlopeRootOnlyId{
+    "cpuct-win-slope-root-only", "CPuctWinSlopeRootOnly",
+    "CPuctWinSlope applies to the root only."};
+const OptionId BaseSearchParams::kPowerMeanQId{
+    "power-mean-q", "PowerMeanQ",
+    "Classic search only: Q is the power mean with this exponent instead of "
+    "the average. 0 = off."};
+const OptionId BaseSearchParams::kBestChildQAlwaysId{
+    "best-child-q-always", "BestChildQAlways",
+    "With BestChildQ: Q is the one of the best visited child in any case."};
 const OptionId BaseSearchParams::kTwoFoldDrawsId{
     "two-fold-draws", "TwoFoldDraws",
     "Evaluates twofold repetitions in the search tree as draws. Visits to "
@@ -552,6 +576,12 @@ void BaseSearchParams::Populate(OptionsParser* options) {
   options->Add<FloatOption>(kCpuctFactorAtRootId, 0.0f, 1000.0f) = 3.894f;
   options->Add<BoolOption>(kRootHasOwnCpuctParamsId) = false;
   options->Add<BoolOption>(kTwoFoldDrawsId) = true;
+  options->Add<BoolOption>(kBestChildQId) = false;
+  options->Add<FloatOption>(kBestChildQShareId, 0.0f, 1.0f) = 0.0f;
+  options->Add<FloatOption>(kCpuctWinSlopeId, -5.0f, 5.0f) = 0.0f;
+  options->Add<BoolOption>(kCpuctWinSlopeRootOnlyId) = false;
+  options->Add<FloatOption>(kPowerMeanQId, 0.0f, 100.0f) = 0.0f;
+  options->Add<BoolOption>(kBestChildQAlwaysId) = false;
   options->Add<FloatOption>(kTemperatureId, 0.0f, 100.0f) = 0.0f;
   options->Add<IntOption>(kTempDecayMovesId, 0, 640) = 0;
   options->Add<IntOption>(kTempDecayDelayMovesId, 0, 100) = 0;
@@ -654,6 +684,10 @@ BaseSearchParams::BaseSearchParams(const OptionsDict& options)
           options.Get<bool>(kRootHasOwnCpuctParamsId) ? kCpuctFactorAtRootId
                                                       : kCpuctFactorId)),
       kTwoFoldDraws(options.Get<bool>(kTwoFoldDrawsId)),
+      kBestChildQ(options.Get<bool>(kBestChildQId)),
+      kBestChildQShare(options.Get<float>(kBestChildQShareId)),
+      kPowerMeanQ(options.Get<float>(kPowerMeanQId)),
+      kCpuctWinSlope(options.Get<float>(kCpuctWinSlopeId)),
       kNoiseEpsilon(options.Get<float>(kNoiseEpsilonId)),
       kNoiseAlpha(options.Get<float>(kNoiseAlphaId)),
       kFpuAbsolute(options.Get<std::string>(kFpuStrategyId) == "absolute"),

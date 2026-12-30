@@ -114,6 +114,16 @@ class BaseSearchParams {
   }
   int GetMaxConcurrentSearchers() const { return kMaxConcurrentSearchers; }
   float GetDrawScore() const { return kDrawScore; }
+  bool GetBestChildQ() const { return kBestChildQ; }
+  float GetBestChildQShare() const { return kBestChildQShare; }
+  float GetPowerMeanQ() const { return kPowerMeanQ; }
+  float GetCpuctWinSlope() const { return kCpuctWinSlope; }
+  bool GetCpuctWinSlopeRootOnly() const {
+    return options_.Get<bool>(kCpuctWinSlopeRootOnlyId);
+  }
+  bool GetBestChildQAlways() const {
+    return options_.Get<bool>(kBestChildQAlwaysId);
+  }
   ContemptMode GetContemptMode() const {
     std::string mode = options_.Get<std::string>(kContemptModeId);
     if (mode == "play") return ContemptMode::PLAY;
@@ -167,6 +177,8 @@ class BaseSearchParams {
   // Search parameter IDs.
   static const OptionId kMiniBatchSizeId;
   static const OptionId kCpuctId;
+  static const OptionId kCpuctWinSlopeId;
+  static const OptionId kCpuctWinSlopeRootOnlyId;
   static const OptionId kCpuctAtRootId;
   static const OptionId kCpuctBaseId;
   static const OptionId kCpuctBaseAtRootId;
@@ -174,6 +186,10 @@ class BaseSearchParams {
   static const OptionId kCpuctFactorAtRootId;
   static const OptionId kRootHasOwnCpuctParamsId;
   static const OptionId kTwoFoldDrawsId;
+  static const OptionId kBestChildQId;
+  static const OptionId kBestChildQShareId;
+  static const OptionId kPowerMeanQId;
+  static const OptionId kBestChildQAlwaysId;
   static const OptionId kTemperatureId;
   static const OptionId kTempDecayMovesId;
   static const OptionId kTempDecayDelayMovesId;
@@ -251,6 +267,10 @@ class BaseSearchParams {
   const float kCpuctFactor;
   const float kCpuctFactorAtRoot;
   const bool kTwoFoldDraws;
+  const bool kBestChildQ;
+  const float kBestChildQShare;
+  const float kPowerMeanQ;
+  const float kCpuctWinSlope;
   const float kNoiseEpsilon;
   const float kNoiseAlpha;
   const bool kFpuAbsolute;
