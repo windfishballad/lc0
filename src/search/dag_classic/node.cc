@@ -728,10 +728,16 @@ void LowNode::SetHint(int index, int depth) {
   assert(index < num_edges_);
   hint_depth_ = std::clamp(depth, 0, 255);
   if (num_edges_ >= kNoHint) return;
-  // The first edge after all those which have been started.
+  // The first edge after all those which have been started. A node without
+  // visits can have its position already, if its visit was cancelled because
+  // another thread was waiting for the evaluation of the same position. Such a
+  // node must keep its move: with another one the position behind it would be
+  // wrong, and the search would find illegal moves there.
   int first = 0;
   for (Node* node = GetChild(); node; node = node->GetSibling()->get()) {
-    if (node->GetNStarted() > 0) first = node->Index() + 1;
+    if (node->GetNStarted() > 0 || node->GetLowNode() || node->IsTerminal()) {
+      first = node->Index() + 1;
+    }
   }
   hint_index_ = std::min(index, first);
   if (index < first) return;
