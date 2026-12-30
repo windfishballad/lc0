@@ -1,7 +1,9 @@
 [![CircleCI](https://circleci.com/gh/LeelaChessZero/lc0.svg?style=shield)](https://circleci.com/gh/LeelaChessZero/lc0)
 [![AppVeyor](https://ci.appveyor.com/api/projects/status/3245b83otdee7oj7?svg=true)](https://ci.appveyor.com/project/leelachesszero/lc0)
 
-# Lc0
+# mobLa
+
+mobLa is Lc0 which can also play for reset mobility, like [mobFish](https://github.com/windfishballad/Stockfish/tree/rMob) for Stockfish. The program is called `mobLa`; everything else keeps the names of Lc0.
 
 Lc0 is a UCI-compliant chess engine designed to play chess via neural network, specifically those of the [LeelaChessZero project](https://lczero.org).
 
@@ -85,10 +87,10 @@ only this backend, with the headers of CUDA 12.8 or later:
 meson setup build/release --buildtype=release -Dplain_cuda=false -Dcudnn=false \
   -Dopencl=false -Dblas=false -Donnx=false -Dcudnn_include=/path/to/cuda/include \
   -Ddefault_search=dag-preview
-ninja -C build/release lc0
+ninja -C build/release mobLa
 ```
 
-Options for one RTX 50 card, for instance in a `lc0.config` file next to `lc0`:
+Options for one RTX 50 card, for instance in a `lc0.config` file next to `mobLa`:
 
 ```
 weights=bt6_6000000_swa_blend_int8_carrier.pb.gz
@@ -195,7 +197,7 @@ Given those basics, the OS and backend specific instructions are below.
 2. Install ninja build (`ninja-build`), meson, and (optionally) gtest (`libgtest-dev`).
 3. Go to `lc0/`
 4. Run `./build.sh`
-5. `lc0` will be in `lc0/build/release/` directory
+5. `mobLa` will be in `lc0/build/release/` directory
 6. Download a [neural network](https://lczero.org/play/networks/bestnets/) in the same directory as the binary (no need to unpack it).
 
 If you want to build with a different compiler, pass the `CC` and `CXX` environment variables:
@@ -214,7 +216,7 @@ pip3 install ninja
 CC=gcc-10 CXX=g++-10 INSTALL_PREFIX=~/.local ./build.sh
 ```
 
-Make sure that `~/.local/bin` is in your `PATH` environment variable. You can now type `lc0 --help` and start.
+Make sure that `~/.local/bin` is in your `PATH` environment variable. You can now type `mobLa --help` and start.
 
 ### Windows
 
@@ -233,7 +235,7 @@ Here are the brief instructions for CUDA/cuDNN, for details and other options se
 Then either:
 
 8. Hit `Enter` to build it.
-9. Resulting binary will be `build/lc0.exe`
+9. Resulting binary will be `build/mobLa.exe`
 
 Or.
 

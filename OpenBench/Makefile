@@ -1,5 +1,5 @@
 ifndef EXE
-	EXE = $(CURDIR)/lc0
+	EXE = $(CURDIR)/mobLa
 endif
 
 BUILD_FLAGS =
@@ -20,5 +20,5 @@ endif
 .PHONY: all
 all:
 	chmod +x ../build.sh
-	../build.sh $(BUILD_FLAGS) && mv ../build/release/lc0 $(EXE)
+	../build.sh $(BUILD_FLAGS) && mv ../build/release/mobLa $(EXE)
 	$(POST_BUILD_COMMANDS)

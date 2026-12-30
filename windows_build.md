@@ -47,7 +47,7 @@
 
 10. Hit `Enter` to build it.
 
-11. Resulting binary will be `build/lc0.exe`
+11. Resulting binary will be `build/mobLa.exe`
 
 Alternatively you can
 
