@@ -2210,6 +2210,10 @@ void SolidifyCandidates(SearchWorker& worker, SearchCachedState& state, int tid,
   // Queue solidification tasks.
   for (auto* node : candidates) {
     if (!solid_queue.DoesNodeFit(node)) break;
+    // SubmitTasks would wait forever for space if there were more tasks than the
+    // queue can hold. The other nodes become candidates again at their next
+    // visit.
+    if (solid_queue.Size() + 1 >= TaskQueue::Capacity()) break;
     solid_tasks.emplace_front(worker, solid_queue, node);
   }
   // Allocate memory for queue.

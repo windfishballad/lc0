@@ -173,6 +173,7 @@ class TaskQueue {
   static constexpr int kTaskCountDigits = std::numeric_limits<int>::digits + 1;
   static constexpr int kTasksTakenShift = kTaskCountDigits / 2;
   static constexpr int kTasksTakenOne = 1 << kTasksTakenShift;
+  static constexpr size_t kCapacity = 256;
 
   TaskQueue();
   ~TaskQueue();
@@ -207,6 +208,8 @@ class TaskQueue {
   using PickTaskPtr = std::atomic<const PickTask*>;
 
   size_t Size() const;
+  // SubmitTasks takes fewer tasks than this at once.
+  static constexpr size_t Capacity() { return kCapacity; }
 
   bool IsTasksIdle() const;
   PickTask* PickTaskToProcess();
@@ -244,7 +247,7 @@ class TaskQueue {
   // Size is the smallest power of two which has enough space to hold all child
   // nodes in any positions. Typically there is much less visited children. The
   // bigger size helps avoid cache line contention when scaling to more threads.
-  alignas(kCacheLineSize) std::array<PickTaskPtr, 256> picking_tasks_;
+  alignas(kCacheLineSize) std::array<PickTaskPtr, kCapacity> picking_tasks_;
   // A packed atomic. LSB half is task_count_. MSB half is tasks_taken_.
   alignas(kCacheLineSize) std::atomic<int> task_count_ = 0;
   // The state of the task queue. It is used to wake up sleeping threads when
