@@ -55,14 +55,14 @@ run_linux_ci() {
                 -Dblas=true \
                 -Dlc0=true
 
-            echo ">>> Compiling lc0 & test suite with Ninja..."
+            echo ">>> Compiling mobLa & test suite with Ninja..."
             ninja -C "$BUILD_DIR"
 
             echo ">>> Running Unit Tests..."
             meson test -C "$BUILD_DIR" --print-errorlogs
 
             echo ">>> Running Engine Benchmark (random backend)..."
-            "./$BUILD_DIR/lc0" benchmark --backend=random --num-positions=2 --movetime=2000
+            "./$BUILD_DIR/mobLa" benchmark --backend=random --num-positions=2 --movetime=2000
 
             echo -e "\n\033[1;32m✓ Linux GCC CI Job Passed Successfully!\033[0m"
         '
@@ -99,8 +99,8 @@ run_clang_ci() {
                 -Dblas=true \
                 -Dlc0=true
 
-            echo ">>> Compiling lc0 with Clang..."
-            ninja -C "$BUILD_DIR" lc0
+            echo ">>> Compiling mobLa with Clang..."
+            ninja -C "$BUILD_DIR" mobLa
 
             echo -e "\n\033[1;32m✓ Linux Clang CI Job Passed Successfully!\033[0m"
         '
@@ -135,7 +135,7 @@ run_rocm_ci() {
             ninja -C "$BUILD_DIR"
 
             echo ">>> Verifying backend registration..."
-            "./$BUILD_DIR/lc0" --help | grep -i "hip" || true
+            "./$BUILD_DIR/mobLa" --help | grep -i "hip" || true
             echo -e "\n\033[1;32m✓ AMD ROCm / HIP CI Passed Successfully!\033[0m"
         '
 }

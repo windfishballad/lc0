@@ -1177,7 +1177,7 @@ endif
 
 if get_option('lc0')
   files += common_files
-  executable('lc0', 'src/main.cc',
+  executable('mobLa', 'src/main.cc',
        files, include_directories: includes, dependencies: deps, install: true,
        objects: backend_objects)
 endif
