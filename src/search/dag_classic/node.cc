@@ -536,7 +536,11 @@ LowNode::LowNode(const LowNode& node, Move saved_child)
       terminal_type_(node.terminal_type_),
       lower_bound_(node.lower_bound_),
       upper_bound_(node.upper_bound_),
-      solid_edges_(false) {
+      solid_edges_(false),
+      duo_q_(node.duo_q_),
+      duo_depth_(node.duo_depth_),
+      duo_bound_(node.duo_bound_),
+      duo_material_(node.duo_material_) {
   child_.first_ = ChildAndEdges::Allocate(node.num_edges_);
   std::copy(node.GetEdges(), node.GetEdges() + node.num_edges_,
             child_.first_->GetEdges(num_edges_));

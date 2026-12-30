@@ -29,6 +29,20 @@ const OptionId kPolicyDepthId{
     "duo-policy-depth", "DuoPolicyDepth",
     "Depth from which the moves of Stockfish are used."};
 
+const OptionId kValueId{
+    "duo-value", "DuoValue",
+    "Weight of the values of Stockfish when moves are chosen. At 1, a search of "
+    "depth 16 counts as 1000 visits, twice as many for each two plies more. "
+    "Only choices use them, the averages stay the ones of lc0. 0 doesn't use "
+    "them."};
+const OptionId kValueDepthId{
+    "duo-value-depth", "DuoValueDepth",
+    "Depth from which the values of Stockfish are used."};
+const OptionId kValueScaleId{
+    "duo-value-scale", "DuoValueScale",
+    "Factor for the values of Stockfish, which makes them comparable to the "
+    "ones of the net."};
+
 const Zobrist& GetZobrist() {
   static const Zobrist zobrist;
   return zobrist;
@@ -82,6 +96,24 @@ uint16_t EncodeMove(Move move, bool black_to_move) {
   return result;
 }
 
+int CountMaterial(const ChessBoard& board) {
+  return board.pawns().count() +
+         3 * (board.knights().count() + board.bishops().count()) +
+         5 * board.rooks().count() + 9 * board.queens().count();
+}
+
+float ValueToQ(float value, int material) {
+  // From win_rate_params() of Stockfish.
+  const float m = std::clamp(material, 17, 78) / 58.0f;
+  const float a =
+      ((-142.72052667f * m + 372.35176398f) * m - 340.71073572f) * m +
+      415.23490212f;
+  const float b =
+      ((5.93832785f * m + 15.61267078f) * m - 30.57816876f) * m + 69.63866711f;
+  return 1.0f / (1.0f + std::exp((a - value) / b)) -
+         1.0f / (1.0f + std::exp((a + value) / b));
+}
+
 Partner& Partner::Get() {
   static Partner partner;
   return partner;
@@ -93,6 +125,9 @@ void Partner::PopulateOptions(OptionsParser* options) {
   options->Add<FloatOption>(kMinVisitsId, 1.0f, 1e9f) = 1.0f;
   options->Add<FloatOption>(kPolicyId, 0.0f, 1.0f) = 0.0f;
   options->Add<IntOption>(kPolicyDepthId, 1, 100) = 16;
+  options->Add<FloatOption>(kValueId, 0.0f, 100.0f) = 0.0f;
+  options->Add<IntOption>(kValueDepthId, 1, 100) = 16;
+  options->Add<FloatOption>(kValueScaleId, 0.01f, 100.0f) = 1.0f;
 }
 
 void Partner::StartSearch(const OptionsDict& options) {
@@ -109,6 +144,9 @@ void Partner::StartSearch(const OptionsDict& options) {
   min_visits_ = options.Get<float>(kMinVisitsId);
   policy_ = options.Get<float>(kPolicyId);
   policy_depth_ = options.Get<int>(kPolicyDepthId);
+  value_ = options.Get<float>(kValueId);
+  value_depth_ = options.Get<int>(kValueDepthId);
+  value_scale_ = options.Get<float>(kValueScaleId);
   // Judged by a deep search, the moves of depth 16 are as good as the ones of
   // BT6 after 1000 visits. Doubles every two plies.
   for (int d = 0; d <= kMaxDepth; ++d) {
@@ -118,7 +156,8 @@ void Partner::StartSearch(const OptionsDict& options) {
   error_.clear();
   stockfish_.Open(name, &error_);
   for (auto& c : counts_) {
-    c.probes = c.hits = c.with_move = c.same_move = c.depth = 0;
+    c.probes = c.hits = c.with_move = c.same_move = c.depth = c.values = 0;
+    c.own2 = c.other2 = c.both = 0.0;
   }
 }
 
@@ -152,19 +191,20 @@ bool Partner::WantsUpdate(double old_visits, double visits) const {
   return old_visits < min_visits_ || step(old_visits) != step(visits);
 }
 
-std::optional<SfEntry> Partner::UsableHint(const SfEntry& entry) const {
-  // With an upper bound all the moves were bad, and this one is an old one.
-  if (!gives_policy() || !entry.move || entry.bound == kUpper ||
-      entry.depth < policy_depth_) {
+std::optional<SfEntry> Partner::GetHint(uint64_t key) const {
+  SfEntry entry;
+  if (!(gives_policy() || gives_value()) || !stockfish_.Probe(key, &entry)) {
     return {};
   }
   return entry;
 }
 
-std::optional<SfEntry> Partner::GetHint(uint64_t key) const {
-  SfEntry entry;
-  if (!gives_policy() || !stockfish_.Probe(key, &entry)) return {};
-  return UsableHint(entry);
+void Partner::CompareValues(float visits, float q, float stockfish_q) {
+  auto& c = counts_[visits < 100 ? 1 : visits < 1000 ? 2 : 3];
+  c.values.fetch_add(1, std::memory_order_relaxed);
+  c.own2.fetch_add(q * q, std::memory_order_relaxed);
+  c.other2.fetch_add(stockfish_q * stockfish_q, std::memory_order_relaxed);
+  c.both.fetch_add(q * stockfish_q, std::memory_order_relaxed);
 }
 
 Lc0Data Partner::Publish(uint64_t key, float visits, float q,
@@ -206,7 +246,7 @@ std::optional<SfEntry> Partner::Update(uint64_t key, float visits, float q,
       c.same_move.fetch_add(entry.move == data.moves[0],
                             std::memory_order_relaxed);
     }
-    return UsableHint(entry);
+    if (gives_policy() || gives_value()) return entry;
   }
   return {};
 }
@@ -223,6 +263,14 @@ std::string Partner::GetStats() const {
               " depth " + std::to_string(hits ? c.depth / hits : 0) +
               " moves " + std::to_string(c.with_move) +
               (i ? " same " : " legal ") + std::to_string(c.same_move);
+    // The typical sizes of the values, and how well they agree.
+    if (const uint64_t n = c.values) {
+      const double own = std::sqrt(c.own2 / n), other = std::sqrt(c.other2 / n);
+      result += " values " + std::to_string(n) + " size " +
+                std::to_string(own) + " sf " + std::to_string(other) +
+                " correlation " +
+                std::to_string(c.both / n / std::max(1e-9, own * other));
+    }
   }
   return result;
 }

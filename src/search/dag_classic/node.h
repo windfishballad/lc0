@@ -30,6 +30,7 @@
 #include <absl/container/flat_hash_map.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -777,7 +778,22 @@ class LowNode {
   int GetHintDepth() const { return hint_depth_; }
 
   uint64_t GetDuoKey() const { return duo_key_; }
-  void SetDuoKey(uint64_t key) { duo_key_ = key; }
+  void SetDuoKey(uint64_t key, int material) {
+    duo_key_ = key;
+    duo_material_ = std::min(material, 255);
+  }
+  int GetDuoMaterial() const { return duo_material_; }
+
+  // The value which the other engine has, for the side to move.
+  void SetDuoValue(float q, int depth, int bound) {
+    duo_q_ = static_cast<int16_t>(std::lround(q * 32767.0f));
+    duo_depth_ = std::clamp(depth, 0, 63);
+    duo_bound_ = bound;
+  }
+  float GetDuoQ() const { return duo_q_ / 32767.0f; }
+  // 0 if there is no value.
+  int GetDuoDepth() const { return duo_depth_; }
+  int GetDuoBound() const { return duo_bound_; }
 
   // Gets the first child.
   Node* GetChild() const {
@@ -1167,6 +1183,11 @@ class LowNode {
   // See SetHint().
   uint8_t hint_index_ = kNoHint;
   uint8_t hint_depth_ = 0;
+  // See SetDuoKey() and SetDuoValue().
+  int16_t duo_q_ = 0;
+  uint8_t duo_depth_ : 6 = 0;
+  uint8_t duo_bound_ : 2 = 0;
+  uint8_t duo_material_ = 0;
   // Debug only id as the last to avoid taking place of actively used variables
   // in the cache.
 #ifndef NDEBUG

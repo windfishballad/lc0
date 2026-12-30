@@ -31,6 +31,11 @@ uint64_t PositionKey(const Position& position, const MoveList& legal_moves);
 // to move.
 uint16_t EncodeMove(Move move, bool black_to_move);
 
+// Wins minus losses for a value of Stockfish, with its own model of them.
+// @material counts pawns, 3 for minor pieces, 5 for rooks and 9 for queens.
+float ValueToQ(float value, int material);
+int CountMaterial(const ChessBoard& board);
+
 class Partner {
  public:
   static Partner& Get();
@@ -59,18 +64,39 @@ class Partner {
   Lc0Data Publish(uint64_t key, float visits, float q,
                   std::span<Child> children);
   // @q is for the side to move. Sorts the children.
-  // Returns the hint for the node.
+  // Returns what Stockfish has, unless hints are off.
   std::optional<SfEntry> Update(uint64_t key, float visits, float q,
                                 std::span<Child> children);
 
-  // The move which Stockfish prefers, if its search was deep enough. Nothing if
-  // hints for the policy are off.
+  // What Stockfish has for the position. Nothing if hints are off.
   std::optional<SfEntry> GetHint(uint64_t key) const;
   bool gives_policy() const { return policy_ > 0.0f && stockfish_.ok(); }
+  bool gives_value() const { return value_ > 0.0f && stockfish_.ok(); }
+  // Whether its move is good enough for the policy: the search was deep enough,
+  // and not with an upper bound, as then the move is an old one.
+  bool HasPolicy(const SfEntry& entry) const {
+    return gives_policy() && entry.move && entry.bound != kUpper &&
+           entry.depth >= policy_depth_;
+  }
+  bool HasValue(const SfEntry& entry) const {
+    return gives_value() && entry.value != kNoValue && entry.bound != kNoBound &&
+           entry.depth >= value_depth_;
+  }
+  float GetQ(const SfEntry& entry, int material) const {
+    return ValueToQ(entry.value * value_scale_, material);
+  }
+  // For the statistics: both values of a position with that many visits.
+  void CompareValues(float visits, float q, float stockfish_q);
   // The part of the policy which goes to that move.
   float PolicyPart(int depth, float visits) const {
     const float worth = worth_[std::clamp(depth, 0, kMaxDepth)];
     return policy_ * worth / (worth + visits);
+  }
+
+  // The part of Stockfish in the value of a position when moves are chosen.
+  float ValuePart(int depth, float visits) const {
+    const float worth = value_ * worth_[std::clamp(depth, 0, kMaxDepth)];
+    return worth / (worth + visits);
   }
 
   // About the search since the last start.
@@ -79,6 +105,9 @@ class Partner {
  private:
   struct Counts {
     std::atomic<uint64_t> probes, hits, with_move, same_move, depth;
+    // Of the values: how many, and sums of the squares and of the products.
+    std::atomic<uint64_t> values;
+    std::atomic<double> own2, other2, both;
   };
 
   std::string name_;
@@ -88,9 +117,12 @@ class Partner {
   uint16_t generation_ = 0;
   float min_visits_ = 0;
   static constexpr int kMaxDepth = 64;
-  std::optional<SfEntry> UsableHint(const SfEntry& entry) const;
   float policy_ = 0;
   int policy_depth_ = 0;
+  static constexpr int kNoValue = 32002;
+  float value_ = 0;
+  int value_depth_ = 0;
+  float value_scale_ = 1;
   // As many visits of lc0 find moves as good as a search of that depth.
   std::array<float, kMaxDepth + 1> worth_ = {};
   // New positions, then by visits: less than 100, less than 1000 and more.

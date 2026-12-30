@@ -74,6 +74,18 @@ TEST(Duo, Moves) {
   EXPECT_EQ(encode(kBlack, "b2a1q"), (1 << 14) | (3 << 12) | (9 << 6) | 0);
 }
 
+TEST(Duo, Values) {
+  // As the wdl of Stockfish: at the start, the value of 100 cp wins half.
+  ChessBoard board;
+  board.SetFromFen(ChessBoard::kStartposFen);
+  EXPECT_EQ(CountMaterial(board), 78);
+  EXPECT_FLOAT_EQ(ValueToQ(0, 58), 0.0f);
+  EXPECT_FLOAT_EQ(ValueToQ(150, 40), -ValueToQ(-150, 40));
+  EXPECT_NEAR(ValueToQ(304.145, 58), 0.5f, 1e-3f);
+  EXPECT_NEAR(ValueToQ(32000, 17), 1.0f, 1e-6f);
+  EXPECT_NEAR(ValueToQ(-32000, 78), -1.0f, 1e-6f);
+}
+
 TEST(Duo, Table) {
   const std::string name = "test-" + std::to_string(getpid());
   Lc0Table writer, reader;

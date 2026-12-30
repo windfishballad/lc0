@@ -2729,6 +2729,31 @@ bool SearchWorker::ShouldStopPickingHere(Node* node, bool is_root_node,
   return false;
 }
 
+namespace {
+
+// What the value of the other engine changes in the one of the move, when moves
+// are chosen. As if it had as many visits as its depth is worth. The difference
+// is taken in the position, so a repetition stays close to a draw.
+float DuoCorrection(const Node& child) {
+  if (child.IsTerminal()) return 0.0f;
+  const auto& low_node = child.GetLowNode();
+  if (!low_node || !low_node->GetDuoDepth() || low_node->IsTerminal()) {
+    return 0.0f;
+  }
+  const float difference = low_node->GetDuoQ() - low_node->GetWL();
+  // Bounds only count in their direction.
+  const int bound = low_node->GetDuoBound();
+  if ((bound == duo::kLower && difference <= 0.0f) ||
+      (bound == duo::kUpper && difference >= 0.0f)) {
+    return 0.0f;
+  }
+  // The position is seen by the opponent.
+  return -difference * duo::Partner::Get().ValuePart(low_node->GetDuoDepth(),
+                                                     low_node->GetWeight());
+}
+
+}  // namespace
+
 template <bool starting_from_root>
 std::conditional_t<starting_from_root, std::tuple<int, int>, int>
 SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
@@ -2754,6 +2779,7 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
   const float odd_draw_score = search_->GetDrawScore(true);
   const auto& root_move_filter = search_->root_move_filter_;
   auto m_evaluator = moves_left_support_ ? MEvaluator(params_) : MEvaluator();
+  const bool duo_value = duo::Partner::Get().gives_value();
 
   int collisions = 0;
   int expandable_collision = -1;
@@ -2844,6 +2870,7 @@ SearchWorker::PickNodesToExtendTask(int collision_limit, int tid,
         int index = child->Index();
         visited_pol += child->GetP();
         float q = child->GetQ(draw_score);
+        if (duo_value) q += DuoCorrection(*child);
         current_util[index] = q + m_evaluator.GetMUtility(child, q);
       }
       const float fpu =
@@ -3347,7 +3374,8 @@ void SearchWorker::ExtendNode(NodeToProcess& picked_node,
       new_node->SetBounds(tb_info.lower, tb_info.upper);
     }
     if (auto& partner = duo::Partner::Get(); partner.active()) {
-      new_node->SetDuoKey(partner.NewPosition(history.Last(), legal_moves));
+      new_node->SetDuoKey(partner.NewPosition(history.Last(), legal_moves),
+                          duo::CountMaterial(history.Last().GetBoard()));
     }
     bool inserted;
     std::tie(entry, inserted) =
@@ -3421,9 +3449,18 @@ void SearchWorker::RunNNComputation() {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 namespace {
 
-// Remembers the move of the other engine, if there is one.
+// Remembers the value and the move of the other engine, if there are.
 void SetDuoHint(LowNode& node, const std::optional<duo::SfEntry>& entry) {
   if (!entry) return;
+  auto& partner = duo::Partner::Get();
+  if (partner.HasValue(*entry)) {
+    const float q = partner.GetQ(*entry, node.GetDuoMaterial());
+    node.SetDuoValue(q, entry->depth, entry->bound);
+    if (entry->bound == duo::kExact) {
+      partner.CompareValues(node.GetWeight(), node.GetWL(), q);
+    }
+  }
+  if (!partner.HasPolicy(*entry)) return;
   const bool black_to_move = node.GetDuoKey() & 1;
   const EdgeIterator edges = node.GetEdges();
   for (int i = 0; i < node.GetNumEdges(); ++i) {
@@ -3499,9 +3536,7 @@ void SearchWorker::FetchSingleNodeResult(const NodeToProcess* node_to_process,
       partner.Publish(low_node->GetDuoKey(), 1.0f, eval.q,
                       {children.data(), count});
     }
-    if (partner.gives_policy()) {
-      SetDuoHint(*low_node, partner.GetHint(low_node->GetDuoKey()));
-    }
+    SetDuoHint(*low_node, partner.GetHint(low_node->GetDuoKey()));
   }
 
   // Add Dirichlet noise if enabled and at root.
