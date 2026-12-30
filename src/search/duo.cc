@@ -29,6 +29,13 @@ const OptionId kPolicyId{
 const OptionId kPolicyDepthId{
     "duo-policy-depth", "DuoPolicyDepth",
     "Depth from which the moves of Stockfish are used."};
+const OptionId kPolicyVisitsId{
+    "duo-policy-visits", "DuoPolicyVisits",
+    "Visits of a position at which the move of Stockfish has lost half of its "
+    "part of the policy, if it was found by a search of depth 16."};
+const OptionId kPolicySlopeId{
+    "duo-policy-slope", "DuoPolicySlope",
+    "How many times these visits double for each ply more."};
 
 const Zobrist& GetZobrist() {
   static const Zobrist zobrist;
@@ -104,6 +111,8 @@ void Partner::PopulateOptions(OptionsParser* options) {
   options->Add<FloatOption>(kMinVisitsId, 1.0f, 1e9f) = 1.0f;
   options->Add<FloatOption>(kPolicyId, 0.0f, 1.0f) = 0.0f;
   options->Add<IntOption>(kPolicyDepthId, 1, 100) = 16;
+  options->Add<FloatOption>(kPolicyVisitsId, 1.0f, 1e9f) = 1000.0f;
+  options->Add<FloatOption>(kPolicySlopeId, 0.0f, 3.0f) = 0.5f;
 }
 
 void Partner::StartSearch(const OptionsDict& options) {
@@ -120,10 +129,12 @@ void Partner::StartSearch(const OptionsDict& options) {
   min_visits_ = options.Get<float>(kMinVisitsId);
   policy_ = options.Get<float>(kPolicyId);
   policy_depth_ = options.Get<int>(kPolicyDepthId);
-  // Judged by a deep search, the moves of depth 16 are as good as the ones of
-  // BT6 after 1000 visits. Doubles every two plies.
+  // The defaults: judged by a deep search, the moves of depth 16 are as good as
+  // the ones of BT6 after 1000 visits. Doubles every two plies.
+  const float policy_visits = options.Get<float>(kPolicyVisitsId);
+  const float policy_slope = options.Get<float>(kPolicySlopeId);
   for (int d = 0; d <= kMaxDepth; ++d) {
-    worth_[d] = 1000.0f * std::exp2((d - 16) / 2.0f);
+    worth_[d] = policy_visits * std::exp2((d - 16) * policy_slope);
   }
   ++generation_;
   own_.NewSearch();
