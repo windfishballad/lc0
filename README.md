@@ -3,7 +3,7 @@
 
 # mobLa
 
-mobLa is Lc0 which can also play for reset mobility, like [mobFish](https://github.com/windfishballad/Stockfish/tree/rMob) for Stockfish. The program is called `mobLa`; everything else keeps the names of Lc0.
+mobLa is Lc0 which can also play for reset mobility, like [mobFish](https://github.com/windfishballad/Stockfish/tree/mobFish) for Stockfish. The program is called `mobLa`; everything else keeps the names of Lc0.
 
 Lc0 is a UCI-compliant chess engine designed to play chess via neural network, specifically those of the [LeelaChessZero project](https://lczero.org).
 
