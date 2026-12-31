@@ -3684,6 +3684,12 @@ bool SearchWorker::MaybeAdjustForTerminalOrTransposition(
     v = n->GetWL();
     d = n->GetD();
     m = n->GetM();
+    // Another thread can have made it terminal while the low node was unlocked.
+    // The adjustment of its child must not be applied to its parent.
+    weight_to_fix = 0.0;
+    v_delta = 0.0;
+    d_delta = 0.0;
+    m_delta = 0.0f;
 
     return true;
   }
