@@ -276,6 +276,9 @@ void LowNode::MakeNotTerminal(const Node* node) {
   assert(child_.first_);
   if (!IsTerminal()) return;
 
+  const double old_wl = wl_;
+  const double old_d = d_;
+  const float old_m = m_;
   terminal_type_ = Terminal::NonTerminal;
   lower_bound_ = GameResult::BLACK_WON;
   upper_bound_ = GameResult::WHITE_WON;
@@ -304,6 +307,15 @@ void LowNode::MakeNotTerminal(const Node* node) {
       d_ /= weight_;
       m_ /= weight_;
     }
+  }
+  // Without visited children it keeps its value, as one visit. With a weight of
+  // zero it would wait forever for an evaluation which nobody has asked for,
+  // and the search of this position would never start.
+  if (weight_ == 0) {
+    weight_ = 1.0;
+    wl_ = old_wl;
+    d_ = old_d;
+    m_ = old_m;
   }
 
   assert(WLDMInvariantsHold());
