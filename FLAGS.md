@@ -15,15 +15,15 @@ To run `lc0` in any of those modes, specify a mode name as the first argument (`
 For example:
 
 ```bash
-$ ./lc0 selfplay ...    # For selfplay mode
-$ ./lc0 ...             # For UCI mode
+$ ./mobLa selfplay ...    # For selfplay mode
+$ ./mobLa ...             # For UCI mode
 ```
 
 In any of those modes, it's possible to get help using the `--help` command line argument:
 
 ```bash
-$ ./lc0 --help            # Help for UCI mode
-$ ./lc0 selfplay --help   # Help for selfplay mode
+$ ./mobLa --help            # Help for UCI mode
+$ ./mobLa selfplay --help   # Help for selfplay mode
 ```
 
 ## UCI Mode

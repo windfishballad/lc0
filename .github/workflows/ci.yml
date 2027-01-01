@@ -53,13 +53,13 @@ jobs:
 
       - name: Run Engine Benchmark (Sanity Check)
         run: |
-          ./build/release/lc0 benchmark --backend=random --num-positions=2 --movetime=2000
+          ./build/release/mobLa benchmark --backend=random --num-positions=2 --movetime=2000
 
       - name: Upload Linux Binary
         uses: actions/upload-artifact@v4
         with:
-          name: lc0-linux-x86_64
-          path: build/release/lc0
+          name: mobLa-linux-x86_64
+          path: build/release/mobLa
 
   # ---------------------------------------------------------------------------
   # AMD ROCm / HIP Backend Compilation & Verification
@@ -95,13 +95,13 @@ jobs:
 
       - name: Verify Backend Registration
         run: |
-          ./build/hip/lc0 --help | grep -i "hip" || true
+          ./build/hip/mobLa --help | grep -i "hip" || true
 
       - name: Upload HIP Binary
         uses: actions/upload-artifact@v4
         with:
-          name: lc0-linux-rocm-hip
-          path: build/hip/lc0
+          name: mobLa-linux-rocm-hip
+          path: build/hip/mobLa
 
   # ---------------------------------------------------------------------------
   # Downstream: Windows (MSVC + Meson / Ninja)
@@ -135,7 +135,7 @@ jobs:
             -Dbuild_backends=false `
             -Dpopcnt=true
 
-      - name: Compile lc0
+      - name: Compile mobLa
         run: |
           ninja -C build
 
@@ -163,12 +163,12 @@ jobs:
             -Daccelerate=true \
             -Dlc0=true
 
-      - name: Compile lc0
+      - name: Compile mobLa
         run: |
           ninja -C build
 
       - name: Upload macOS Binary
         uses: actions/upload-artifact@v4
         with:
-          name: lc0-macos-arm64
-          path: build/lc0
+          name: mobLa-macos-arm64
+          path: build/mobLa

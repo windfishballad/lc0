@@ -58,6 +58,14 @@ struct GoParams {
   int komi = 0;
 };
 
+// What the next game is played for: "rmob" or "komi" in `ucinewgame`, normal
+// chess without them.
+struct NewGameParams {
+  bool rmob = false;
+  // Reset mobility komi, in quarters of G. 0 if there is none.
+  int komi = 0;
+};
+
 class StringUciResponder : public UciResponder {
  public:
   void PopulateParams(OptionsParser* options);
@@ -85,7 +93,7 @@ class EngineControllerBase {
   virtual void EnsureReady() = 0;
 
   // Must not block.
-  virtual void NewGame() = 0;
+  virtual void NewGame(const NewGameParams& params) = 0;
 
   // Blocks.
   virtual void SetPosition(const std::string& fen,

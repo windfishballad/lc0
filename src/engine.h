@@ -48,7 +48,7 @@ class Engine : public EngineControllerBase {
   static void PopulateOptions(OptionsParser*);
 
   void EnsureReady() override;
-  void NewGame() override;
+  void NewGame(const NewGameParams& params) override;
   void SetPosition(const std::string& fen,
                    const std::vector<std::string>& moves) override;
   void Go(const GoParams& params) override;
@@ -64,7 +64,8 @@ class Engine : public EngineControllerBase {
   void EnsureSearchStopped();
   void EnsureSyzygyTablebasesLoaded();
   void EnsureRmobTablebasesLoaded();
-  // Applies the reset mobility settings to the next search.
+  // Applies the reset mobility settings to the next search. Nothing is left to
+  // do if `ucinewgame` announced the same game as `go`.
   void ConfigureRmob(const GoParams& params);
   void InitializeSearchPosition(bool for_ponder);
   // Starts the search with last_go_params_, unless the reset mobility

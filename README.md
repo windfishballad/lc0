@@ -1,7 +1,9 @@
 [![CircleCI](https://circleci.com/gh/LeelaChessZero/lc0.svg?style=shield)](https://circleci.com/gh/LeelaChessZero/lc0)
 [![AppVeyor](https://ci.appveyor.com/api/projects/status/3245b83otdee7oj7?svg=true)](https://ci.appveyor.com/project/leelachesszero/lc0)
 
-# Lc0
+# mobLa
+
+mobLa is Lc0 which can also play for reset mobility, like [mobFish](https://github.com/windfishballad/mobFish) for Stockfish. The program is called `mobLa`; everything else keeps the names of Lc0.
 
 Lc0 is a UCI-compliant chess engine designed to play chess via neural network, specifically those of the [LeelaChessZero project](https://lczero.org).
 
@@ -13,32 +15,41 @@ the search algorithms support it.
 
 ### How to ask for it
 
-**Each `go` command says what to play for.** Without `rmob` or `komi`, the engine
-plays normal chess, and all the draws are worth 0:
+**Say it twice: in `ucinewgame` for the game, and in each `go` command.** Without
+`rmob` or `komi`, the engine plays normal chess, and all the draws are worth 0:
 
-| Command | The engine plays for |
-| --- | --- |
-| `go nodes 10000` | normal chess |
-| `go nodes 10000 rmob` | the best reset mobility, whatever it is |
-| `go nodes 10000 komi 3.75` | the komi, see below. `rmob` is not needed |
+| New game | Each move | The engine plays for |
+| --- | --- | --- |
+| `ucinewgame` | `go nodes 10000` | normal chess |
+| `ucinewgame rmob` | `go nodes 10000 rmob` | the best reset mobility, whatever it is |
+| `ucinewgame komi 3.75` | `go nodes 10000 komi 3.75` | the komi, see below. `rmob` is not needed |
+
+- **`ucinewgame` prepares the engine for this game:** it clears the tree and the
+  cache of the networks, and loads the networks and the tablebases. Send `isready`
+  after it and wait for `readyok`, so that this doesn't take time from the clock.
+- **`go` has the last word.** If it is for another game than `ucinewgame`, the
+  engine changes to it, but the clearing is then done on the clock. So GUIs which
+  only send a plain `ucinewgame` still work.
 
 For instance, to analyse an endgame for reset mobility:
 
 ```
 setoption name RmobPath value /tb/rmob:/tb/dto:/tb/xtra
+ucinewgame rmob
 position fen 8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1
 go infinite rmob
 ```
 
 - **Setting `RmobPath` is not enough:** it only loads the tablebases. With a plain
   `go` they are not used.
-- `rmob` and `komi` work with all the other parameters, in any order. They count
-  for this `go` only: send them each time.
+- In `go`, `rmob` and `komi` work with all the other parameters, in any order.
+  They count for this `go` only: send them each time.
 - Send the game with `position ... moves ...`, as usual: the engine finds from the
   moves which reset mobility was already obtained.
 - **From a GUI:** [this version of Cute
   Chess](https://github.com/windfishballad/tceccutechess) adds them by itself in its
-  reset mobility games. Other GUIs send a plain `go`, so they get normal chess.
+  reset mobility games. Other GUIs send a plain `ucinewgame` and `go`, so they get
+  normal chess.
 
 ### Options
 
@@ -63,8 +74,9 @@ required, but the engine plays reset mobility much better with them.
 - Repetitions and the 50-move rule are worth the accrual: the best reset
   mobility since the last capture or pawn move. The search tracks it up to G5.5,
   and `dag-preview` only shares positions with the same accrual.
-- With a komi, `go nodes 10000 komi 3.75`, White has to get a better reset
-  mobility than G3.75, otherwise Black wins. With exactly the komi it is a draw.
+- With a komi, `ucinewgame komi 3.75` and `go nodes 10000 komi 3.75`, White has to
+  get a better reset mobility than G3.75, otherwise Black wins. With exactly the
+  komi it is a draw.
   If it is negative, Black has to get better. It is a multiple of 0.25 below 64.
   `komi 0` is the same as `rmob`.
 - Self-play has no `go` command: it follows these rules with `--rmob-paths`, and its training data has the
@@ -85,10 +97,10 @@ only this backend, with the headers of CUDA 12.8 or later:
 meson setup build/release --buildtype=release -Dplain_cuda=false -Dcudnn=false \
   -Dopencl=false -Dblas=false -Donnx=false -Dcudnn_include=/path/to/cuda/include \
   -Ddefault_search=dag-preview
-ninja -C build/release lc0
+ninja -C build/release mobLa
 ```
 
-Options for one RTX 50 card, for instance in a `lc0.config` file next to `lc0`:
+Options for one RTX 50 card, for instance in a `lc0.config` file next to `mobLa`:
 
 ```
 weights=bt6_6000000_swa_blend_int8_carrier.pb.gz
@@ -195,7 +207,7 @@ Given those basics, the OS and backend specific instructions are below.
 2. Install ninja build (`ninja-build`), meson, and (optionally) gtest (`libgtest-dev`).
 3. Go to `lc0/`
 4. Run `./build.sh`
-5. `lc0` will be in `lc0/build/release/` directory
+5. `mobLa` will be in `lc0/build/release/` directory
 6. Download a [neural network](https://lczero.org/play/networks/bestnets/) in the same directory as the binary (no need to unpack it).
 
 If you want to build with a different compiler, pass the `CC` and `CXX` environment variables:
@@ -214,7 +226,7 @@ pip3 install ninja
 CC=gcc-10 CXX=g++-10 INSTALL_PREFIX=~/.local ./build.sh
 ```
 
-Make sure that `~/.local/bin` is in your `PATH` environment variable. You can now type `lc0 --help` and start.
+Make sure that `~/.local/bin` is in your `PATH` environment variable. You can now type `mobLa --help` and start.
 
 ### Windows
 
@@ -233,7 +245,7 @@ Here are the brief instructions for CUDA/cuDNN, for details and other options se
 Then either:
 
 8. Hit `Enter` to build it.
-9. Resulting binary will be `build/lc0.exe`
+9. Resulting binary will be `build/mobLa.exe`
 
 Or.
 
