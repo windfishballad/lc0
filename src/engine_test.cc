@@ -29,10 +29,13 @@
 
 #include <future>
 
+#include "chess/board.h"
+#include "chess/uciloop.h"
 #include "gtest/gtest.h"
 #include "neural/mock_backend.h"
 #include "neural/register.h"
 #include "neural/shared_params.h"
+#include "rmob/rmob.h"
 #include "search/mock_search.h"
 #include "search/search.h"
 
@@ -119,7 +122,7 @@ TEST_F(EngineTest, BackendReloadByUpdateBackendConfig) {
   Backend* prev_backend = backend_;
   EXPECT_CALL(*backend_, UpdateConfiguration(_))
       .WillOnce(Return(Backend::UPDATE_OK));
-  engine.NewGame();
+  engine.NewGame({});
   engine.Go(GoParams{.nodes = 10});
   uci_responder.Wait();
   EXPECT_EQ(backend_, prev_backend);  // Backend not recreated.
@@ -128,8 +131,47 @@ TEST_F(EngineTest, BackendReloadByUpdateBackendConfig) {
   engine.Go(GoParams{.nodes = 10});  // Go alone should not restart the backend.
   uci_responder.Wait();
   EXPECT_EQ(backend_, prev_backend);
-  engine.NewGame();
+  engine.NewGame({});
   EXPECT_NE(backend_, prev_backend);  // Backend recreated.
+}
+
+// The maintenance is done by `ucinewgame`, unless `go` is for another game.
+TEST_F(EngineTest, NewGameAnnouncesResetMobility) {
+  StdoutUciResponder uci_responder;
+  Engine engine(search_factory_, *options_);
+  UciLoop loop(&uci_responder, &options_parser_, &engine);
+  int cleared = 0;
+  EXPECT_CALL(*search_, StartSearch(_)).Times(testing::AnyNumber());
+  EXPECT_CALL(*search_, NewGame()).WillRepeatedly([&] { ++cleared; });
+  auto go = [&](const std::string& command, int clears) {
+    cleared = 0;
+    loop.ProcessLine(command);
+    EXPECT_EQ(cleared, clears) << command;
+  };
+  auto new_game = [&](const std::string& command) {
+    cleared = 0;
+    loop.ProcessLine(command);
+    EXPECT_EQ(cleared, 1) << command;
+  };
+  new_game("ucinewgame rmob");
+  EXPECT_TRUE(rmob::IsActive());
+  EXPECT_EQ(rmob::Komi(), 0);
+  go("go nodes 10 rmob", 0);
+  new_game("ucinewgame komi 3.75");
+  EXPECT_TRUE(rmob::IsActive());
+  EXPECT_EQ(rmob::Komi(), 15);
+  go("go nodes 10 komi 3.75", 0);
+  new_game("ucinewgame");
+  EXPECT_FALSE(rmob::IsActive());
+  go("go nodes 10", 0);
+  go("go nodes 10 rmob", 1);  // Not what was announced: it counts.
+  EXPECT_TRUE(rmob::IsActive());
+  go("go nodes 10 rmob", 0);
+  go("go nodes 10", 1);
+  EXPECT_FALSE(rmob::IsActive());
+  EXPECT_THROW(loop.ProcessLine("ucinewgame komi 3.8"), Exception);
+  EXPECT_THROW(loop.ProcessLine("ucinewgame komi"), Exception);
+  EXPECT_THROW(loop.ProcessLine("ucinewgame chess"), Exception);
 }
 
 }  // namespace
@@ -137,5 +179,6 @@ TEST_F(EngineTest, BackendReloadByUpdateBackendConfig) {
 
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
+  lczero::InitializeMagicBitboards();
   return RUN_ALL_TESTS();
 }

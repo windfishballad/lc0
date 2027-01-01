@@ -249,7 +249,8 @@ void Engine::ConfigureRmob(const GoParams& params) {
   if (params.rmob || rmob::IsActive()) EnsureSearchStopped();
   if (rmob::Configure(params.rmob, options_.Get<int>(kRmobProbeLimitId),
                       params.komi)) {
-    // The values in the tree were for other rules.
+    // `ucinewgame` announced another game, or didn't say which one. The values in
+    // the tree were for other rules.
     search_->NewGame();
     // So were those of the networks with a score head.
     if (backend_) backend_->ClearCache();
@@ -283,8 +284,13 @@ void Engine::SetPosition(const std::string& fen,
   last_position_ = MakeGameState(fen, moves);
 }
 
-void Engine::NewGame() {
+void Engine::NewGame(const NewGameParams& params) {
   EnsureSearchStopped();
+  // Everything depends on what the game is played for. The tablebases come first
+  // as their number of pieces is one of the settings.
+  EnsureRmobTablebasesLoaded();
+  rmob::Configure(params.rmob, options_.Get<int>(kRmobProbeLimitId),
+                  params.komi);
   if (backend_) backend_->ClearCache();
   search_->NewGame();
   SetPosition(ChessBoard::kStartposFen, {});
@@ -296,7 +302,7 @@ void Engine::Go(const GoParams& params) {
       !(params.wtime || params.btime)) {
     search_->StartClock();
   }
-  if (!last_position_) NewGame();
+  if (!last_position_) NewGame({.rmob = params.rmob, .komi = params.komi});
   last_go_params_ = params;
   StartSearch();
 }

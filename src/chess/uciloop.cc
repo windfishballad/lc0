@@ -70,7 +70,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>
         {{"uci"}, {}},
         {{"isready"}, {}},
         {{"setoption"}, {"name", "value"}},
-        {{"ucinewgame"}, {}},
+        {{"ucinewgame"}, {"rmob", "komi"}},
         {{"position"}, {"fen", "startpos", "moves"}},
         {{"go"},
          {"infinite", "wtime", "btime", "winc", "binc", "movestogo", "depth",
@@ -168,6 +168,24 @@ bool ContainsKey(const std::unordered_map<std::string, std::string>& params,
                  const std::string& key) {
   return params.contains(key);
 }
+
+// Reads "rmob" and "komi", which are the same in `ucinewgame` and in `go`.
+template <typename Params>
+void ParseRmob(const std::unordered_map<std::string, std::string>& params,
+               Params* result) {
+  if (ContainsKey(params, "rmob")) {
+    if (!GetOrEmpty(params, "rmob").empty()) {
+      throw Exception("Unexpected token " + GetOrEmpty(params, "rmob"));
+    }
+    result->rmob = true;
+  }
+  if (ContainsKey(params, "komi")) {
+    result->rmob = true;
+    if (!rmob::ParseKomi(GetOrEmpty(params, "komi"), &result->komi)) {
+      throw Exception("Invalid komi: " + GetOrEmpty(params, "komi"));
+    }
+  }
+}
 }  // namespace
 
 UciLoop::UciLoop(StringUciResponder* uci_responder, OptionsParser* options,
@@ -198,7 +216,9 @@ bool UciLoop::DispatchCommand(
                              GetOrEmpty(params, "value"));
     }
   } else if (command == "ucinewgame") {
-    engine_->NewGame();
+    NewGameParams new_game_params;
+    ParseRmob(params, &new_game_params);
+    engine_->NewGame(new_game_params);
   } else if (command == "position") {
     if (ContainsKey(params, "fen") == ContainsKey(params, "startpos")) {
       throw Exception("Position requires either fen or startpos");
@@ -239,17 +259,7 @@ bool UciLoop::DispatchCommand(
     UCIGOOPTION(nodes);
     UCIGOOPTION(movetime);
 #undef UCIGOOPTION
-    if (ContainsKey(params, "rmob")) {
-      if (!GetOrEmpty(params, "rmob").empty()) {
-        throw Exception("Unexpected token " + GetOrEmpty(params, "rmob"));
-      }
-      go_params.rmob = true;
-    }
-    if (ContainsKey(params, "komi")) go_params.rmob = true;
-    if (ContainsKey(params, "komi") &&
-        !rmob::ParseKomi(GetOrEmpty(params, "komi"), &go_params.komi)) {
-      throw Exception("Invalid komi: " + GetOrEmpty(params, "komi"));
-    }
+    ParseRmob(params, &go_params);
     engine_->Go(go_params);
   } else if (command == "wait") {
     engine_->Wait();
