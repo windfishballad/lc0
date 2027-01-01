@@ -9,9 +9,11 @@ Lc0 is a UCI-compliant chess engine designed to play chess via neural network, s
 
 ## Reset mobility
 
-This fork can play for [reset mobility](https://wiki.chessdom.org/R-Mobility):
-if there is no mate, leave the opponent with as few legal moves as possible. All
-the search algorithms support it.
+This fork can play for reset mobility, invented by Aloril of the TCEC: if there
+is no mate, leave the opponent with as few legal moves as possible. All the
+search algorithms support it. See
+[R-Mobility](https://wiki.chessdom.org/R-Mobility) on the TCEC wiki. The generated
+tablebases can be browsed and downloaded at [rmob.ai](https://rmob.ai).
 
 ### How to ask for it
 
